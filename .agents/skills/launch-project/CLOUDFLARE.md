@@ -2,6 +2,20 @@
 
 Use the Cloudflare API MCP server (`https://mcp.cloudflare.com/mcp`) in Code Mode: call `search` to inspect exact request schemas in `spec.paths` before calling `execute` with `cloudflare.request(...)`.
 
+## Required OAuth scopes
+
+Baseline Cloudflare MCP OAuth only grants `user:read` and `account:read` (enough for `whoami` and `GET /accounts`, not for Workers). Grant these permissions on the Cloudflare OAuth consent screen before running `/launch-project`:
+
+- **Required for every project:**
+  - **Workers Scripts** (read & write — e.g. `workers-scripts.write` / `workers-scripts.edit`)
+  - **Workers Builds / Workers CI** (read & write — `workers-ci.read`, `workers-ci.write`)
+  - **Workers Custom Domains / Routes** (write, for binding a custom domain)
+- **Additional scopes only for new apex domains:**
+  - **Zone & Zone Settings** (read & write — HTTPS / Automatic SSL/TLS)
+  - **Web Analytics / RUM** (read & write — disabling Web Analytics)
+  - **Zone Rulesets** (write — `disable_rum` configuration rule and optional `www` redirect)
+  - **DNS** (write — optional `www` → apex `AAAA` record)
+
 ## 1. Resolve account and Worker identifiers
 
 1. Call `execute` with `GET /accounts` to get the target `account_id` (the opaque `whoami` profile ID is not an account ID).

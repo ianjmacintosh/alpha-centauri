@@ -18,19 +18,20 @@ This project is designed as a starting point for Vite projects hosted on Cloudfl
 
 This repo includes a [`/launch-project`](.agents/skills/launch-project/SKILL.md) agent skill and a [`.mcp.json`](.mcp.json) configured for Cloudflare's official hosted MCP server so an AI agent can handle the GitHub, Cloudflare, and initial code setup for you.
 
-### 1. One-time container setup
+### 1. Connect GitHub and Cloudflare
 
-1. Either create a new repository from the `alpha-centauri` template (default branch only) and open it in a dev container (see [my dev container article](https://www.ianjmacintosh.com/articles/make-a-dev-container/)), or open `alpha-centauri` directly and let `/launch-project` create and clone the new repo for you.
-2. Authenticate the GitHub CLI: `gh auth login`
-3. Authenticate Claude Code: `claude`
-4. Connect the Cloudflare MCP server:
-   - When Claude Code starts in this repo, approve the `cloudflare` server declared in [`.mcp.json`](.mcp.json), then run `/mcp` inside Claude Code to sign in via Cloudflare OAuth.
-   - Using another MCP client or adding it globally? Add `https://mcp.cloudflare.com/mcp` as a remote HTTP MCP server (in Claude Code: `claude mcp add --transport http cloudflare https://mcp.cloudflare.com/mcp`).
-5. Verify skills are loaded (try `/grilling` or `/launch-project`).
+- **Remote agent environment (recommended — e.g. Antigravity):**
+  1. Connect the **GitHub** plugin and the official **Cloudflare** plugin (`cloudflare/skills`, which includes the Cloudflare MCP server).
+  2. On the Cloudflare OAuth consent screen, grant **Workers Scripts** and **Workers Builds/CI** read/write permissions (plus **Zone Settings**, **Web Analytics/RUM**, **Rulesets**, and **DNS** if launching on a new apex domain — see [`CLOUDFLARE.md`](.agents/skills/launch-project/CLOUDFLARE.md)).
+  3. Start a new conversation on `ianjmacintosh/alpha-centauri` (or a repo already created from this template).
+- **Local dev container (optional alternative — Claude Code):**
+  1. Open `alpha-centauri` (or a new repo created from this template) in a dev container (see [my dev container article](https://www.ianjmacintosh.com/articles/make-a-dev-container/)).
+  2. Authenticate `gh auth login` and `claude`.
+  3. Approve the `cloudflare` server declared in [`.mcp.json`](.mcp.json), then run `/mcp` in Claude Code to complete Cloudflare OAuth with the scopes above (or add `https://mcp.cloudflare.com/mcp` manually via `claude mcp add --transport http cloudflare https://mcp.cloudflare.com/mcp`).
 
 ### 2. Run `/launch-project`
 
-Run `/launch-project` in Claude Code. It will ask for your app name, short description, custom domain, and optional extras (`www` redirect, Simple Analytics), then handle:
+Invoke `/launch-project` in your agent session. It verifies GitHub auth and Cloudflare OAuth scopes up front, then asks for your app name, short description, custom domain, and optional extras (`www` redirect, Simple Analytics), and handles:
 
 - **GitHub:** creating the repo from template (if needed), restricting PR creation to collaborators only, enforcing Squash & Merge as the default merge strategy, and prompting only if the **Cloudflare Workers and Pages** GitHub App needs access granted to the new repo.
 - **Application code:** creating the `init-project` branch, running `npm install` (and `npm update` if audit reports fixable vulnerabilities), replacing `text-alpha-centauri` placeholders, updating `index.html` metadata/OpenGraph tags, adding custom domain routing to `wrangler.jsonc`, and running formatting, linting, type checking, and tests.

@@ -18,11 +18,15 @@ Check the current workspace before asking questions:
   - **Template repo (`ianjmacintosh/alpha-centauri`)**: step 3 creates and clones the new repo from this template before making any edits.
   - **Already-cloned new repo**: step 3 configures the existing remote repository in place.
 - Verify `gh auth status` succeeds.
-- Verify the Cloudflare MCP server (`https://mcp.cloudflare.com/mcp`) is connected by calling `whoami`.
+- Verify the Cloudflare MCP server (`https://mcp.cloudflare.com/mcp`) is connected **and** has sufficient OAuth scopes before making any changes:
+  1. Call `whoami`, then call `execute` with `GET /accounts` to confirm an accessible `account_id`.
+  2. Probe `GET /accounts/{account_id}/workers/scripts` and `GET /accounts/{account_id}/builds/tokens` (read-only). Baseline OAuth passes `whoami` and `GET /accounts` even when Workers scopes are missing.
 
-If `gh` or Cloudflare MCP is not authenticated, stop and tell the user the exact command needed (`gh auth login`, or `/mcp` in Claude Code to complete Cloudflare OAuth), then resume once authenticated.
+If `gh` is not authenticated, stop and tell the user to authenticate (`gh auth login` locally, or connect the GitHub plugin in a remote environment).
 
-**Done when:** workspace mode (`template` vs `existing`), GitHub auth, and Cloudflare MCP identity are all confirmed.
+If Cloudflare MCP is disconnected or either scope probe returns HTTP 403 / missing OAuth scope, stop immediately before creating any repository or branch, report the missing scopes listed in [`CLOUDFLARE.md`](./CLOUDFLARE.md), and tell the user to reconnect Cloudflare MCP with those permissions (in Antigravity: reconnect the Cloudflare plugin and start a new conversation; in Claude Code: run `/mcp`).
+
+**Done when:** workspace mode (`template` vs `existing`), `gh auth status`, Cloudflare `account_id`, and read access to both `workers/scripts` and `builds/tokens` are all confirmed.
 
 ### 2. Gather project inputs
 
