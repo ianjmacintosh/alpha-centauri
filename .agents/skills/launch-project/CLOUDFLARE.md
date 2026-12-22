@@ -24,17 +24,18 @@ user:read offline_access account:read workers-scripts.read workers-scripts.write
 
 1. Call `execute` with `GET /accounts` to get the target `account_id` (the opaque `whoami` profile ID is not an account ID).
 2. Check whether the Worker `<worker-name>` already exists via `GET /accounts/{account_id}/workers/scripts`. If it does not exist yet, create an initial placeholder Worker via Cloudflare MCP (`PUT /accounts/{account_id}/workers/scripts/{script_name}` — check exact multipart schema with `search`) or run `npx wrangler deploy` if Wrangler CLI is already authenticated. Creating it via MCP avoids needing a separate `wrangler login`; Workers Builds will overwrite it with the real Vite build on the first deploy.
-3. Read the Worker's immutable `script_tag` from `GET /accounts/{account_id}/workers/scripts` (`id === <worker-name>` → `.tag`).
-4. Fetch an existing Workers Builds deploy token UUID:
-   - `GET /accounts/{account_id}/builds/tokens` → pick an active `build_token_uuid`.
-   - If none exists, ask the user to create one once in Cloudflare Dashboard → **Workers & Pages → Settings → Builds → API token**, then re-run this lookup.
-5. Fetch the numeric GitHub owner and repository IDs via `gh`:
+3. Enable `workers.dev` preview URLs on the Worker script via `POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain` with `{"enabled": true, "previews_enabled": true}` (Workers created via MCP default to `previews_enabled: false`, which causes `npx wrangler preview` to succeed with no active URLs).
+4. Read the Worker's immutable `script_tag` from `GET /accounts/{account_id}/workers/scripts` (`id === <worker-name>` → `.tag`).
+5. Use the `build_token_uuid` confirmed with the user in Step 2 from `GET /accounts/{account_id}/builds/tokens` (do not guess when multiple tokens exist). If none exists, ask the user to create one once in Cloudflare Dashboard → **Workers & Pages → Settings → Builds → API token**, then re-run this lookup.
+6. Fetch the numeric GitHub owner and repository IDs via `gh`:
    ```sh
    gh api users/<owner> --jq .id
    gh api repos/<owner>/<repo> --jq .id
    ```
 
 ## 2. Connect Workers Builds and enable PR Previews
+
+Ensure `wrangler.jsonc` includes `"preview_urls": true` and `"previews": {}` — `npx wrangler preview` errors without a `"previews"` block and omits preview URLs without `"preview_urls": true`.
 
 Use `search` to confirm the exact schema for `POST /accounts/{account_id}/builds/workers`, then call `execute` with:
 
@@ -57,6 +58,12 @@ Use `search` to confirm the exact schema for `POST /accounts/{account_id}/builds
   - `build_token_uuid`: `"<build-token-uuid>"`
 
 If the call returns a GitHub authorization error, verify the user added `<owner>/<repo>` to the **Cloudflare Workers and Pages** GitHub App in GitHub settings, then retry.
+
+To inspect Preview build status and extract the Preview URL directly via MCP (useful if GitHub PR check/comment APIs are restricted):
+
+- `GET /accounts/{account_id}/builds/workers/{script_tag}/previews` → locate the preview for branch `init-project` (`preview_id`)
+- `GET /accounts/{account_id}/builds/workers/{script_tag}/previews/{preview_id}/builds` → check `status` and `build_outcome`
+- `GET /accounts/{account_id}/builds/builds/{build_uuid}/logs` → read build logs and `Preview URL:` line
 
 > **Preview isolation reminder:** When bindings such as D1 databases, KV, R2, or production secrets are added later, define a separate staging/preview environment in `wrangler.jsonc` and point preview deploys at it so PR previews do not touch production data.
 

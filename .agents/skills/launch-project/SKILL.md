@@ -28,17 +28,24 @@ If Cloudflare MCP is disconnected or either scope probe returns HTTP 403 / missi
 
 **Done when:** workspace mode (`template` vs `existing`), `gh auth status`, Cloudflare `account_id`, and read access to both `workers/scripts` and `builds/tokens` are all confirmed.
 
-### 2. Gather project inputs
+### 2. Review pre-launch prerequisites and gather project inputs
 
-Ask the user for the following in one concise prompt (skip anything already obvious from the repo name):
+Before creating or modifying anything, review the pre-launch prerequisites from `README.md` and ask for project inputs in one concise prompt (skip anything already obvious from the repo name):
 
 1. **Application slug / repo name** (lowercase, hyphenated — used in `package.json`, `wrangler.jsonc`, and the Worker name) and **display title** (for `index.html`).
 2. **Short description** (1–2 sentences for `<meta name="description">` and OpenGraph/Twitter tags).
 3. **Custom domain** (e.g., `app.example.com` or `example.com`), plus whether it is a **new apex domain** on Cloudflare or a **subdomain** on a zone already configured for HTTPS and Web Analytics.
 4. **If new apex domain:** whether to redirect `www.<domain>` to the apex domain.
 5. **Simple Analytics:** yes or no (optional).
+6. **Workers Builds token** (from Step 1's `GET /accounts/{account_id}/builds/tokens` lookup):
+   - If **1 token** exists, confirm using it.
+   - If **multiple tokens** exist, list them by name and ask which one to use so there is no guesswork in Step 5.
+   - If **0 tokens** exist, direct the user to create one in Cloudflare Dashboard → **Workers & Pages → Settings → Builds → API token** before continuing.
+7. **Cloudflare GitHub App repository access:**
+   - **If starting from an already-created repo:** confirm **Cloudflare Workers and Pages** has access to `<owner>/<repo>` at `https://github.com/settings/installations` (under **Configure → Repository access**) — or let the user add it now.
+   - **If starting from the template repo:** remind the user that if the app is scoped to **Only select repositories**, they will need to add the new repo at `https://github.com/settings/installations` right after Step 3 creates it.
 
-**Done when:** every input above is answered or explicitly skipped by the user.
+**Done when:** every project input is answered (or skipped), the Workers Builds `build_token_uuid` is chosen, and Cloudflare GitHub App access is either confirmed or noted for right after Step 3.
 
 ### 3. Configure GitHub
 
@@ -46,7 +53,10 @@ Ask the user for the following in one concise prompt (skip anything already obvi
   ```sh
   gh repo create <owner>/<repo> --template ianjmacintosh/alpha-centauri --public --clone
   ```
-  (Ask public vs. private if the user did not specify; switch working directory into the cloned repo for all remaining steps.)
+  (Ask public vs. private if the user did not specify; switch working directory into the cloned repo for all remaining steps. In remote agent environments whose GitHub App token is scoped to selected project repositories, `gh repo create --template` may create the repository on GitHub and then fail on GraphQL read-back — attach `<owner>/<repo>` to the project resources first, then `gh repo clone <owner>/<repo>`.)
+- **Grant the Cloudflare Workers and Pages GitHub App access to `<owner>/<repo>`** (if not already confirmed in Step 2):
+  - If the current GitHub token can call `PUT /user/installations/{installation_id}/repositories/{repository_id}` (fine-grained PAT with `installation_repositories:write` or classic `repo` PAT), add the repo automatically.
+  - Otherwise, immediately after creating `<owner>/<repo>`, give the user the direct link `https://github.com/settings/installations` to add `<owner>/<repo>` under **Cloudflare Workers and Pages → Configure → Repository access**, and wait for confirmation before Step 5.
 - **Restrict PR creation to collaborators only:**
   ```sh
   gh api -X PATCH repos/<owner>/<repo> -f pull_request_creation_policy=collaborators_only
@@ -59,9 +69,6 @@ Ask the user for the following in one concise prompt (skip anything already obvi
     --enable-rebase-merge=false \
     --delete-branch-on-merge
   ```
-- **Grant the Cloudflare Workers and Pages GitHub App access to `<owner>/<repo>`:**
-  - If the current GitHub token can call `PUT /user/installations/{installation_id}/repositories/{repository_id}` (fine-grained PAT with `installation_repositories:write` or classic `repo` PAT), add the repo automatically.
-  - Otherwise, if the Cloudflare GitHub App is scoped to selected repositories, give the user the direct link `https://github.com/settings/installations` to add `<owner>/<repo>` under **Cloudflare Workers and Pages → Configure → Repository access**, and wait for confirmation before step 5.
 
 **Done when:** repository exists, `pull_request_creation_policy` is `collaborators_only`, only squash merge is enabled, and Cloudflare's GitHub App can access the repo.
 
@@ -76,13 +83,15 @@ Ask the user for the following in one concise prompt (skip anything already obvi
 4. Update `index.html`:
    - Set `<title>`, `description`, `og:title`, `og:description`, `og:url`, `og:image`, `twitter:title`, `twitter:description`, and `twitter:image` to use the new title, description, and custom domain.
    - If the user opted in to Simple Analytics, add the Simple Analytics script tag before `</head>`.
-5. If the user provided a custom domain, add it to `wrangler.jsonc` under `routes` with `"custom_domain": true` so deployments bind it declaratively.
-6. Run formatting, static analysis, and tests until all pass:
+5. Update `wrangler.jsonc`:
+   - If the user provided a custom domain, add it under `routes` with `"custom_domain": true` so deployments bind it declaratively.
+   - Ensure `"preview_urls": true` and `"previews": {}` are present (required by `npx wrangler preview` to publish active PR preview URLs).
+6. Run formatting, static analysis, and tests until all pass (use `CI=true` so Vitest exits after one run instead of entering watch mode):
    ```sh
    npm run format
    npm run lint
    npm run typecheck
-   npm test
+   CI=true npm test
    ```
 
 **Done when:** zero `text-alpha-centauri` placeholders remain in app files, `index.html` metadata and `wrangler.jsonc` are updated, and `format`, `lint`, `typecheck`, and `test` all pass on `init-project`.
@@ -91,11 +100,11 @@ Ask the user for the following in one concise prompt (skip anything already obvi
 
 Read [`CLOUDFLARE.md`](./CLOUDFLARE.md) and execute its sequence using the Cloudflare MCP server (`search` and `execute`):
 
-1. Ensure the Worker script exists (create an initial Worker via Cloudflare MCP, or run `npx wrangler deploy` if Wrangler is already authenticated) so it has a `script_tag`.
-2. Connect the Worker to `<owner>/<repo>` in **Workers Builds** with production builds on `main` and **PR Previews enabled** (`previews_enabled: true`).
+1. Ensure the Worker script exists (create an initial placeholder Worker via Cloudflare MCP, or run `npx wrangler deploy` if Wrangler is already authenticated) so it has a `script_tag`, and enable `previews_enabled: true` on its `workers.dev` subdomain so PR previews receive active URLs immediately.
+2. Connect the Worker to `<owner>/<repo>` in **Workers Builds** using the `build_token_uuid` confirmed in Step 2, with production builds on `main` and **PR Previews enabled** (`previews_enabled: true`).
 3. **Only if deploying to a new apex domain:** apply the zone settings in [`CLOUDFLARE.md`](./CLOUDFLARE.md) (disable Cloudflare Web Analytics / RUM, enforce HTTPS / Automatic SSL/TLS, and optionally add the `www` → apex redirect).
 
-**Done when:** the Worker exists, Workers Builds is connected to `<owner>/<repo>` with PR Previews enabled, custom domain is attached, and any requested new-domain zone settings are active.
+**Done when:** the Worker exists with preview URLs enabled, Workers Builds is connected to `<owner>/<repo>` with PR Previews enabled, custom domain is attached, and any requested new-domain zone settings are active.
 
 ### 6. Open PR, verify checks, and merge
 
@@ -104,8 +113,10 @@ Read [`CLOUDFLARE.md`](./CLOUDFLARE.md) and execute its sequence using the Cloud
    git push -u origin init-project
    gh pr create --title "Initialize <app-name>" --body "Initial project setup via /launch-project."
    ```
-2. Watch CI checks (`gh pr checks --watch`) and confirm both GitHub Actions and the Cloudflare Preview build succeed.
-3. Fetch the Cloudflare Preview URL from the PR comment/check and verify it returns HTTP 200 with the updated `<title>`.
+2. Confirm both GitHub Actions and the Cloudflare Preview build succeed:
+   - Run `gh pr checks --watch`.
+   - If `gh pr checks` returns HTTP 403 / `statusCheckRollup` not accessible by integration (common with repo-scoped GitHub App tokens), fall back to `gh run watch <run-id> --exit-status` for GitHub Actions and verify the Cloudflare Preview build directly via Cloudflare MCP (see [`CLOUDFLARE.md`](./CLOUDFLARE.md)).
+3. Fetch the Cloudflare Preview URL (from the PR comment/check or the Preview build logs via Cloudflare MCP) and verify it returns HTTP 200 with the updated `<title>`.
 4. Ask the user to confirm merging, then squash-merge:
    ```sh
    gh pr merge --squash --delete-branch

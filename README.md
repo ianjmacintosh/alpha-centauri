@@ -18,27 +18,45 @@ This project is designed as a starting point for Vite projects hosted on Cloudfl
 
 This repo includes a [`/launch-project`](.agents/skills/launch-project/SKILL.md) agent skill and a [`.mcp.json`](.mcp.json) configured for Cloudflare's official hosted MCP server so an AI agent can handle the GitHub, Cloudflare, and initial code setup for you.
 
-### 1. Connect GitHub and Cloudflare
+### 1. One-Time Account Setup
 
-- **Remote agent environment (recommended — e.g. Antigravity):**
-  1. Connect the **GitHub** plugin and the official **Cloudflare** plugin (`cloudflare/skills`, which includes the Cloudflare MCP server).
-  2. On Cloudflare's OAuth consent screen, do **not** leave it on **Minimal** (or **Read-only**). Either select **Full access**, or expand **Advanced → Edit base scopes** and paste the least-privilege scope list from [`CLOUDFLARE.md`](.agents/skills/launch-project/CLOUDFLARE.md#required-oauth-scopes).
-  3. Start a new conversation on `ianjmacintosh/alpha-centauri` (or a repo already created from this template).
-- **Local dev container (optional alternative — Claude Code):**
-  1. Open `alpha-centauri` (or a new repo created from this template) in a dev container (see [my dev container article](https://www.ianjmacintosh.com/articles/make-a-dev-container/)).
-  2. Authenticate `gh auth login` and `claude`.
-  3. Approve the `cloudflare` server declared in [`.mcp.json`](.mcp.json), then run `/mcp` in Claude Code to complete Cloudflare OAuth with the scopes above (or add `https://mcp.cloudflare.com/mcp` manually via `claude mcp add --transport http cloudflare https://mcp.cloudflare.com/mcp`).
+Do this once for your GitHub and Cloudflare accounts:
 
-### 2. Run `/launch-project`
+- **Cloudflare GitHub App ([GitHub App Installations](https://github.com/settings/installations)):**
+  - Under **Cloudflare Workers and Pages → Configure → Repository access**, either grant **All repositories** once (zero per-project friction) or note that **Only select repositories** requires adding each new repo before launching.
+- **Reusable Workers Builds token:**
+  - In Cloudflare Dashboard → **Workers & Pages → Settings → Builds → API token**, make sure you have a single clearly named token you want to reuse across projects (or know which existing token you prefer when prompted).
+- **Connect GitHub and Cloudflare to your agent:**
+  - **Remote agent environment (recommended — e.g. Antigravity):**
+    1. Connect the **GitHub** plugin and the official **Cloudflare** plugin (`cloudflare/skills`, which includes the Cloudflare MCP server).
+    2. On Cloudflare's OAuth consent screen, do **not** leave it on **Minimal** (or **Read-only**). Either select **Full access**, or expand **Advanced → Edit base scopes** and paste the least-privilege scope list from [`CLOUDFLARE.md`](.agents/skills/launch-project/CLOUDFLARE.md#required-oauth-scopes).
+  - **Local dev container (optional alternative — Claude Code):**
+    1. Open `alpha-centauri` (or a new repo created from this template) in a dev container (see [my dev container article](https://www.ianjmacintosh.com/articles/make-a-dev-container/)).
+    2. Authenticate `gh auth login` and `claude`.
+    3. Approve the `cloudflare` server declared in [`.mcp.json`](.mcp.json), then run `/mcp` in Claude Code to complete Cloudflare OAuth with the scopes above (or add `https://mcp.cloudflare.com/mcp` manually via `claude mcp add --transport http cloudflare https://mcp.cloudflare.com/mcp`).
 
-Invoke `/launch-project` in your agent session. It verifies GitHub auth and Cloudflare OAuth scopes up front, then asks for your app name, short description, custom domain, and optional extras (`www` redirect, Simple Analytics), and handles:
+### 2. Pre-Launch Checklist (Per Project)
 
-- **GitHub:** creating the repo from template (if needed), restricting PR creation to collaborators only, enforcing Squash & Merge as the default merge strategy, and prompting only if the **Cloudflare Workers and Pages** GitHub App needs access granted to the new repo.
-- **Application code:** creating the `init-project` branch, running `npm install` (and `npm update` if audit reports fixable vulnerabilities), replacing `text-alpha-centauri` placeholders, updating `index.html` metadata/OpenGraph tags, adding custom domain routing to `wrangler.jsonc`, and running formatting, linting, type checking, and tests.
-- **Cloudflare (via MCP):** provisioning the Worker, connecting Workers Builds to GitHub with PR preview environments enabled, attaching your custom domain, and (for new apex domains) enforcing HTTPS/Automatic SSL/TLS, disabling Cloudflare Web Analytics, and optionally redirecting `www` to apex.
+Before running `/launch-project` on a new app:
+
+- [ ] **Create the repo from template:** Click **Use this template → Create a new repository** on `ianjmacintosh/alpha-centauri` (default branch only) — _or skip this and let `/launch-project` create it for you_.
+- [ ] **Grant Cloudflare GitHub App access _(if scoped to selected repos)_:** While you're in GitHub, open [Applications → Installations](https://github.com/settings/installations) → **Cloudflare Workers and Pages → Configure** and add your new repository.
+- [ ] **Have your project details ready:**
+  - App slug / display title and 1–2 sentence description
+  - Custom domain (subdomain on an existing Cloudflare zone, or new apex domain + optional `www` redirect)
+  - Whether you want Simple Analytics (`yes`/`no`)
+  - Which Workers Builds token to use (if your Cloudflare account has multiple)
+
+### 3. Run `/launch-project`
+
+Open a conversation on your new repo (or `ianjmacintosh/alpha-centauri`) and invoke `/launch-project`. It verifies GitHub auth and Cloudflare OAuth scopes, walks through the pre-launch prerequisites and project inputs up front, and handles:
+
+- **GitHub:** creating the repo from template (if needed), restricting PR creation to collaborators only, enforcing Squash & Merge as the default merge strategy, and confirming **Cloudflare Workers and Pages** GitHub App access.
+- **Application code:** creating the `init-project` branch, running `npm install` (and `npm update` if audit reports fixable vulnerabilities), replacing `text-alpha-centauri` placeholders, updating `index.html` metadata/OpenGraph tags, configuring custom domain routing and previews in `wrangler.jsonc`, and running formatting, linting, type checking, and tests.
+- **Cloudflare (via MCP):** provisioning the Worker (with preview URLs enabled), connecting Workers Builds to GitHub with PR preview environments enabled, attaching your custom domain, and (for new apex domains) enforcing HTTPS/Automatic SSL/TLS, disabling Cloudflare Web Analytics, and optionally redirecting `www` to apex.
 - **First deploy:** opening the PR, verifying GitHub Actions + Cloudflare Preview, squash-merging to `main`, and confirming the live production site loads.
 
-### 3. Design & style guide
+### 4. Design & style guide
 
 Once "Hello World" is live:
 
