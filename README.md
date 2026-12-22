@@ -14,135 +14,97 @@ This project is designed as a starting point for Vite projects hosted on Cloudfl
 
 > **Take notes as you go through these steps. When you complete the steps, you can return to this repo (ianjmacintosh/alpha-centauri) to smooth out those rough edges. But do that later. Right now, build something great.**
 
-## Quick Start
+## Quick Start (AI Agent)
 
-Your quick start steps will be split up logically by platform concern:
+This repo includes a [`/launch-project`](.agents/skills/launch-project/SKILL.md) agent skill and a [`.mcp.json`](.mcp.json) configured for Cloudflare's official hosted MCP server so an AI agent can handle the GitHub, Cloudflare, and initial code setup for you.
+
+### 1. One-time container setup
+
+1. Either create a new repository from the `alpha-centauri` template (default branch only) and open it in a dev container (see [my dev container article](https://www.ianjmacintosh.com/articles/make-a-dev-container/)), or open `alpha-centauri` directly and let `/launch-project` create and clone the new repo for you.
+2. Authenticate the GitHub CLI: `gh auth login`
+3. Authenticate Claude Code: `claude`
+4. Connect the Cloudflare MCP server:
+   - When Claude Code starts in this repo, approve the `cloudflare` server declared in [`.mcp.json`](.mcp.json), then run `/mcp` inside Claude Code to sign in via Cloudflare OAuth.
+   - Using another MCP client or adding it globally? Add `https://mcp.cloudflare.com/mcp` as a remote HTTP MCP server (in Claude Code: `claude mcp add --transport http cloudflare https://mcp.cloudflare.com/mcp`).
+5. Verify skills are loaded (try `/grilling` or `/launch-project`).
+
+### 2. Run `/launch-project`
+
+Run `/launch-project` in Claude Code. It will ask for your app name, short description, custom domain, and optional extras (`www` redirect, Simple Analytics), then handle:
+
+- **GitHub:** creating the repo from template (if needed), restricting PR creation to collaborators only, enforcing Squash & Merge as the default merge strategy, and prompting only if the **Cloudflare Workers and Pages** GitHub App needs access granted to the new repo.
+- **Application code:** creating the `init-project` branch, running `npm install` (and `npm update` if audit reports fixable vulnerabilities), replacing `text-alpha-centauri` placeholders, updating `index.html` metadata/OpenGraph tags, adding custom domain routing to `wrangler.jsonc`, and running formatting, linting, type checking, and tests.
+- **Cloudflare (via MCP):** provisioning the Worker, connecting Workers Builds to GitHub with PR preview environments enabled, attaching your custom domain, and (for new apex domains) enforcing HTTPS/Automatic SSL/TLS, disabling Cloudflare Web Analytics, and optionally redirecting `www` to apex.
+- **First deploy:** opening the PR, verifying GitHub Actions + Cloudflare Preview, squash-merging to `main`, and confirming the live production site loads.
+
+### 3. Design & style guide
+
+Once "Hello World" is live:
+
+1. Create a style guide
+2. Pick fonts: 1 heading font, 1 body text font
+3. Pick a color scheme relying on one of the main four brands
+4. Define primitive design elements like buttons, links, headings
+5. If a motif arises, use it
+
+<details>
+<summary>Manual Quick Start (without an AI agent)</summary>
+
+Your quick start steps split by platform concern:
 
 - GitHub
 - Cloudflare
 - Application Code
 
-## Quick Start: GitHub
+### Manual: GitHub
 
-### Create a new repository
+#### Create a new repository
 
 - Pick a name
 - Start with a template: `alpha-centauri`
 - Do not include all branches
 
-### Update GitHub extension permission
+#### Update GitHub extension permission
 
-In your GitHub user settings, you'll find an extension for Cloudflare
-
-**Step-by-Step Instructions**
+In your GitHub user settings, you'll find an extension for Cloudflare:
 
 1. Go to your GitHub [user settings](https://github.com/settings/profile)
 2. [Applications](https://github.com/settings/installations)
-3. Next to "Cloudflare Workers and Pages" click **Configure**
-
-- You may need to authenticate with GitHub with MFA
-
+3. Next to "Cloudflare Workers and Pages" click **Configure** (you may need to authenticate with MFA)
 4. Repository access > Only select repositories > Pick your new repo
 5. Save
 
-### Block PR's from random people
+#### Block PRs from random people
 
 - In your repo: Settings
 - Features > Pull requests > Pull request permissions "Creation allowed by: Collaborators only"
 
-## Quick Start: Cloudflare
+#### Set default merge strategy to "Squash & Merge"
 
-1. Create a new Cloudflare "Workers & Pages" Application ([details](#create-a-new-cloudflare-application))
-2. Hook up to your custom domain ([details](#hook-up-your-custom-domain))
-3. Optional: If you bought a domain for this, point WWW to apex ([details](#point-www-to-apex))
-4. Disable web analytics ([details](#disable-web-analytics))
-5. Point HTTP to HTTPS ([details](#point-http-to-https))
-6. Create preview environments for PR's ([details](#create-preview-environments))
+- In your repo: Settings > General > Pull Requests, disable merge commits and rebase merging so only **Allow squash merging** remains enabled (or run `gh repo edit --enable-squash-merge --enable-merge-commit=false --enable-rebase-merge=false --delete-branch-on-merge`).
 
-### Create a New Cloudflare Application
+### Manual: Cloudflare
 
-In the Cloudflare web UI:
+1. **Create a new Cloudflare Application:** Build > Compute > Workers & Pages > Create Application > Continue with GitHub > select your repo > ensure "Builds for non-production branches" is checked > verify the app loads.
+2. **Hook up your custom domain:** In the application's **Domains** tab under "Custom Domains and Routes", click **+ Add Domain** and add your domain.
+3. **Optional — Point WWW to apex:** Only needed if you bought a new domain for this project.
+4. **Disable web analytics:** Follow [my article](https://www.ianjmacintosh.com/articles/disabling-cloudflare-web-analytics/) (skip for subdomains on a domain where this is already done).
+5. **Point HTTP to HTTPS:** For a new Cloudflare domain, go to SSL/TLS > Overview > under "Encryption Mode" choose **Automatic SSL/TLS (recommended)** > Save (skip for subdomains that already redirect).
+6. **Create preview environments:** In Workers **Settings** > **Build**, check "Builds for non-production branches" under "Branch Control", and ensure your repository is selected under "Git repository" so Cloudflare comments on pull requests with preview environment info.
 
-- Build > Compute > Workers & Pages
-- Create Application
-- Continue with GitHub
-- Select your repository you just created
-- Set up your application
-  - Ensure "Builds for non-production branches" is checked
-- Ensure the app loads
+### Manual: Application Code
 
-### Hook up your custom domain
+1. Prepare to work in a dev container (see [my article](https://www.ianjmacintosh.com/articles/make-a-dev-container/)).
+2. Switch to a new branch: `git checkout -b init-project`
+3. Install dependencies: `npm install` (run `npm update` and commit `package-lock.json` if vulnerability warnings appear).
+4. Authenticate with GitHub CLI (`gh auth login`) and Claude (`claude`).
+5. Verify Matt Pocock's skills are installed. In Claude, try `/grilling`.
+6. Find all `text-alpha-centauri` and replace with your application name.
+7. Update `index.html` metadata/OpenGraph data with better shareables.
+8. Optional: Add analytics using Simple Analytics.
+9. Open a Pull Request, ensure tests pass, and squash-merge.
 
-In your new application's "Domains" tab:
-
-- Under "Custom Domains and Routes", click "+ Add Domain"
-- Add your domain
-
-### Point WWW to apex
-
-This step is optional and only makes sense if you bought a domain name.
-
-### Disable web analytics
-
-Follow the instructions in [my article](https://www.ianjmacintosh.com/articles/disabling-cloudflare-web-analytics/).
-
-If you are running in a subdomain on a domain where this has already been done, you don't need to do it again.
-
-### Point HTTP to HTTPS
-
-If you are deploying to a subdomain that already redirects to HTTPS, you can ignore this.
-
-If you are deploying to a new Cloudflare domain, from your dashboard:
-
-1. SSL/TLS > Overview
-2. Under "Encryption Mode" choose "Automatic SSL/TLS (recommended)"
-3. Save
-
-### Create Preview Environments
-
-In your Cloudflare Workers "Settings" page, scroll down to **Build**
-
-Update the "Branch Control" card so the "Builds for non-production branches" checkbox is checked
-
-Update the "Git repository" card so your repository is selected. This allows Cloudflare to comment on your pull requests with preview environment info
-
-> **DANGER**: By default, your preview environments **may leak sensitive production data**
->
-> Preview environments automatically bind to production resources (D1 databases, environment vars & secrets)
->
-> To override this behavior, you will need to define new resources and associate them with a named environment in your `wrangler.jsonc`
->
-> Then you may update your "Build configuration" card to use a "Version command" such as `npx wrangler versions upload --env staging`
->
-> Learn more about [Wrangler Environments](https://developers.cloudflare.com/workers/wrangler/environments/)
-
-### Set Default Merge Strategy to "Squash & Merge"
-
-You'll have to do this manually when you merge your first PR, but there may be a GitHub config file?
-
-## Quick Start: Application Code
-
-1. Prepare to work in a dev container; probably following instructions from [my article](https://www.ianjmacintosh.com/articles/make-a-dev-container/).
-2. Switch to a new branch named something like "initialize-project": `git checkout -b init-project`
-3. Install dependencies: `npm install`
-
-- You may get a vulnerability warning after running this command. `npm update` may fix some of these. Commit and push `package-lock.json` if so.
-
-4. Authenticate with GitHub CLI: `gh auth login` and follow on-screen instructions
-5. Authenticate with Claude: `claude` and follow on-screen instructions
-6. Verify Matt Pocock's skills are installed. In Claude, try `/grilling`
-7. Find all `text-alpha-centauri` and replace with your application name
-8. Update `src/index.html` metadata/OpenGraph data with better shareables
-9. Optional: Add analytics using Simple Analytics
-10. Open a Pull Request and ensure tests pass
-11. Merge your change (set default merge strategy to "Squash & Merge")
-
-12. Get to "Hello World" deployed; Cloudflare setup, GitHub setup, CI, dev container
-13. Style guide created
-14. Pick fonts: 1 heading font, 1 body text font
-15. Pick color scheme relying on one of the main four brands
-16. Define primitive design elements like buttons, links, headings
-17. If a motif arises, use it
+</details>
 
 ## Development
 
@@ -170,8 +132,18 @@ docker exec -it <container_id> bash
 
 ### Deploying to Preview Environments
 
-This project was intended to work with GitHub and Cloudflare to deploy each branch associated with a pull request to `main` to a new preview environment
+This project was intended to work with GitHub and Cloudflare to deploy each branch associated with a pull request to `main` to a new preview environment.
+
+> **DANGER**: By default, your preview environments **may leak sensitive production data**
+>
+> Preview environments automatically bind to production resources (D1 databases, environment vars & secrets)
+>
+> To override this behavior, you will need to define new resources and associate them with a named environment in your `wrangler.jsonc`
+>
+> Then you may update your "Build configuration" card to use a "Version command" such as `npx wrangler versions upload --env staging`
+>
+> Learn more about [Wrangler Environments](https://developers.cloudflare.com/workers/wrangler/environments/)
 
 ### Deploying to Production
 
-This project was intended to work with GitHub and Cloudflare to deploy all changes merged to `main` to production
+This project was intended to work with GitHub and Cloudflare to deploy all changes merged to `main` to production.
