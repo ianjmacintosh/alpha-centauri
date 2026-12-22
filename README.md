@@ -22,7 +22,7 @@ This repo includes a [`/launch-project`](.agents/skills/launch-project/SKILL.md)
 
 - **Remote agent environment (recommended — e.g. Antigravity):**
   1. Connect the **GitHub** plugin and the official **Cloudflare** plugin (`cloudflare/skills`, which includes the Cloudflare MCP server).
-  2. On the Cloudflare OAuth consent screen, grant **Workers Scripts** and **Workers Builds/CI** read/write permissions (plus **Zone Settings**, **Web Analytics/RUM**, **Rulesets**, and **DNS** if launching on a new apex domain — see [`CLOUDFLARE.md`](.agents/skills/launch-project/CLOUDFLARE.md)).
+  2. On Cloudflare's OAuth consent screen, do **not** leave it on **Minimal** (or **Read-only**). Either select **Full access**, or expand **Advanced → Edit base scopes** and paste the least-privilege scope list from [`CLOUDFLARE.md`](.agents/skills/launch-project/CLOUDFLARE.md#required-oauth-scopes).
   3. Start a new conversation on `ianjmacintosh/alpha-centauri` (or a repo already created from this template).
 - **Local dev container (optional alternative — Claude Code):**
   1. Open `alpha-centauri` (or a new repo created from this template) in a dev container (see [my dev container article](https://www.ianjmacintosh.com/articles/make-a-dev-container/)).

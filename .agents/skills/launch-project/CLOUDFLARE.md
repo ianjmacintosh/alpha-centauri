@@ -4,17 +4,21 @@ Use the Cloudflare API MCP server (`https://mcp.cloudflare.com/mcp`) in Code Mod
 
 ## Required OAuth scopes
 
-Baseline Cloudflare MCP OAuth only grants `user:read` and `account:read` (enough for `whoami` and `GET /accounts`, not for Workers). Grant these permissions on the Cloudflare OAuth consent screen before running `/launch-project`:
+On Cloudflare's OAuth consent screen, **Minimal** only grants `user:read offline_access account:read` (enough for `whoami` and `GET /accounts`, not for Workers). Either pick **Full access** or expand **Advanced → Edit base scopes** and paste one of the exact least-privilege lists below:
 
-- **Required for every project:**
-  - **Workers Scripts** (read & write — e.g. `workers-scripts.write` / `workers-scripts.edit`)
-  - **Workers Builds / Workers CI** (read & write — `workers-ci.read`, `workers-ci.write`)
-  - **Workers Custom Domains / Routes** (write, for binding a custom domain)
-- **Additional scopes only for new apex domains:**
-  - **Zone & Zone Settings** (read & write — HTTPS / Automatic SSL/TLS)
-  - **Web Analytics / RUM** (read & write — disabling Web Analytics)
-  - **Zone Rulesets** (write — `disable_rum` configuration rule and optional `www` redirect)
-  - **DNS** (write — optional `www` → apex `AAAA` record)
+**Standard (Workers + Workers Builds + Custom Domains on existing zones):**
+
+```text
+user:read offline_access account:read workers-scripts.read workers-scripts.write workers-ci.read workers-ci.write workers-routes.read workers-routes.write zone.read
+```
+
+**With new apex domain setup (adds HTTPS/SSL settings, `disable_rum` Configuration Rule, and optional `www` → apex redirect):**
+
+```text
+user:read offline_access account:read workers-scripts.read workers-scripts.write workers-ci.read workers-ci.write workers-routes.read workers-routes.write zone.read zone-settings.read zone-settings.write config-settings.read config-settings.write dynamic-redirect.read dynamic-redirect.write dns.read dns.write
+```
+
+*(If you also want to provision D1 databases via MCP later, append `d1.read d1.write`.)*
 
 ## 1. Resolve account and Worker identifiers
 
