@@ -1,0 +1,24 @@
+# Copy to `.dev.vars` for `npm run dev`. `.dev.vars*` is gitignored.
+#
+# Better Auth's cookie/token signing secret. Generate one locally with
+# `openssl rand -base64 32`; production/staging use a real secret set per
+# project with `wrangler secret put BETTER_AUTH_SECRET --name <worker>`.
+BETTER_AUTH_SECRET=dev-only-change-me-to-something-random-and-long
+
+# Cloudflare Turnstile SECRET key, used server-side to verify the widget token
+# on the send-OTP path. The send path fails closed (503) without it.
+# This default is Cloudflare's documented always-pass test secret — it pairs
+# with the always-pass test site key in vite.config.ts. Production sets a real
+# secret with `wrangler secret put TURNSTILE_SECRET_KEY --name <worker>`.
+TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+
+# Resend API key. Absent => MockEmailSender (records sends in memory and
+# delivers nothing, the default for local work). Set a real Resend key only
+# when exercising real email delivery; the From address is EMAIL_FROM in
+# src/worker/email/sender.ts.
+# RESEND_API_KEY=re_...
+
+# App-wide cap on outbound emails sent per UTC day — guards the shared Resend
+# quota. Unset => 90 when RESEND_API_KEY is present, uncapped on mock. Set a
+# small positive integer to exercise the cap locally.
+# SEND_OTP_DAILY_CAP=5
