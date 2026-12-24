@@ -13,10 +13,15 @@
       "installChromiumDeps": true
     }
   },
-  "runArgs": ["--cap-drop=ALL"],
+  // Drop all Linux capabilities except CHOWN and DAC_OVERRIDE, which VS Code's
+  // root bootstrap needs to chown /workspaces on fresh Container Volume clones
+  // and persist VS Code state. Non-root `node` processes still have zero
+  // capabilities and cannot escalate without SETUID/SETGID.
+  "runArgs": ["--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=DAC_OVERRIDE"],
   // Store Claude Code auth/config in a unique persistent volume
+  // (${devcontainerId} works for both Clone Repository in Container Volume and bind mounts)
   "mounts": [
-    "source=${localWorkspaceFolderBasename}-claude-code-auth,target=/home/node/.claude,type=volume"
+    "source=claude-code-auth-${devcontainerId},target=/home/node/.claude,type=volume"
   ],
   "containerEnv": {
     // If unset, tmux (and other shell-spawning tools) fall back to a dumb /bin/sh
