@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import { E2E_RATE_LIMIT_EXEMPT_IP } from "../src/worker/rate-limit-exemption";
 
@@ -10,7 +10,11 @@ import { E2E_RATE_LIMIT_EXEMPT_IP } from "../src/worker/rate-limit-exemption";
 const DUMMY_TURNSTILE_TOKEN = "XXXX.DUMMY.TOKEN.XXXX";
 
 function authHeaders(): Record<string, string> {
+  const { baseURL } = test.info().project.use;
+  if (!baseURL) throw new Error("sign-in helpers need the project's baseURL");
   return {
+    // Better Auth rejects an auth POST without a trusted Origin.
+    origin: new URL(baseURL).origin,
     "cf-connecting-ip": E2E_RATE_LIMIT_EXEMPT_IP,
   };
 }
