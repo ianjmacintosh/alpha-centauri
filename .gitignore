@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# TanStack Router
+src/routeTree.gen.ts
+.tanstack
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
@@ -26,6 +30,13 @@ dist-ssr
 # Cloudflare Wrangler
 .wrangler
 .dev.vars*
+!.dev.vars.example
+
+# Vite `.env` files. Not used by this project — build-time values
+# (VITE_TURNSTILE_SITE_KEY, CLOUDFLARE_ENV) are resolved in vite.config.ts.
+# Ignored so a stray file can't quietly shadow them.
+.env
+.env.*
 
 # Playwright
 /test-results/
