@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { http, HttpResponse } from "msw";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TEST_EMAILS } from "../../test/emails";
 import { network } from "../../test/msw-network";
@@ -419,6 +419,24 @@ describe("Worker gateway, auth, Turnstile, email, and sessions", () => {
     );
     expect(wrongCodeKnown.status).toBe(wrongCodeUnknown.status);
     expect(await wrongCodeKnown.text()).toBe(await wrongCodeUnknown.text());
+  });
+
+  it("logs stack frames but not the message for unhandled errors", async () => {
+    const app = createApp({ verifyTurnstile: passTurnstile });
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await app.fetch(new Request(`${BASE}/api/me`), {
+        ...env,
+        BETTER_AUTH_SECRET: "",
+      });
+      expect(res.status).toBe(500);
+      const logged = String(spy.mock.calls[0][0]);
+      const entry = JSON.parse(logged) as { stack: string[] };
+      expect(entry.stack[0]).toContain("createAuth");
+      expect(logged).not.toContain("is not set");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("prunes expired auth and throttle rows via scheduled cleanup while keeping active rows", async () => {

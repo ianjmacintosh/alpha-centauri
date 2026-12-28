@@ -57,7 +57,10 @@ export function createApp(deps: AppDeps = {}) {
     (turnstileStrict || hostnameInList(host, PRODUCTION_HOSTS)) &&
     !env.RESEND_API_KEY;
 
-  /** Structured JSON error handler so API clients never receive plain-text 500s. */
+  /**
+   * Structured JSON error handler so API clients never receive plain-text 500s.
+   * Logs stack frames but not `err.message`, which could carry a credential.
+   */
   app.onError((err, c) => {
     console.error(
       JSON.stringify({
@@ -66,6 +69,7 @@ export function createApp(deps: AppDeps = {}) {
         method: c.req.method,
         path: c.req.path,
         errorName: err.name,
+        stack: err.stack?.split("\n").filter((line) => /^\s+at /.test(line)),
       }),
     );
     return c.json({ error: "Internal server error" }, 500);
@@ -239,7 +243,8 @@ export function createApp(deps: AppDeps = {}) {
   /**
    * Account-deletion request path: enforces the same fail-closed production
    * email guard and atomic global daily cap as send-OTP before delegating to
-   * Better Auth.
+   * Better Auth. The session check comes first so signed-out requests can never
+   * hold daily-cap slots and lock everyone else out of sign-in.
    */
   app.post("/api/auth/delete-user", async (c) => {
     const requestHost = c.req.header("host") ?? new URL(c.req.url).host;
@@ -252,6 +257,16 @@ export function createApp(deps: AppDeps = {}) {
         },
         503,
       );
+    }
+
+    const auth = createAuth(c.env, c.req.raw);
+    // Better Auth's own handler below refreshes the session and its cookie.
+    const session = await auth.api.getSession({
+      headers: c.req.raw.headers,
+      query: { disableRefresh: true },
+    });
+    if (!session) {
+      return c.json({ code: "UNAUTHORIZED", message: "Not signed in" }, 401);
     }
 
     const now = Date.now();
@@ -274,7 +289,7 @@ export function createApp(deps: AppDeps = {}) {
 
     let res: Response;
     try {
-      res = await createAuth(c.env, c.req.raw).handler(c.req.raw);
+      res = await auth.handler(c.req.raw);
     } catch (err) {
       if (dailyReserved) {
         await refundDailySendCap(c.env.DB, now).catch(() => {});

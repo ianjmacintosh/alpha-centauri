@@ -4,14 +4,19 @@
   "compatibility_date": "2026-02-05",
   // nodejs_compat: Better Auth uses AsyncLocalStorage.
   "compatibility_flags": ["nodejs_compat"],
-  // Workers Logs & Traces enabled across deployed environments. wrangler.jsonc
-  // is the source of truth — dashboard toggles are reverted on the next deploy.
+  // Workers Logs enabled across deployed environments. wrangler.jsonc is the
+  // source of truth — dashboard toggles are reverted on the next deploy.
+  // Invocation logs and traces stay off: they can record request URLs, and the
+  // account-deletion link carries a one-time token in its query string.
   "observability": {
     "enabled": true,
     "head_sampling_rate": 1,
-    "traces": {
+    "logs": {
       "enabled": true,
-      "head_sampling_rate": 0.1,
+      "invocation_logs": false,
+    },
+    "traces": {
+      "enabled": false,
     },
   },
   // Daily cron trigger to prune expired sessions, verifications, and throttles.
@@ -63,13 +68,6 @@
       // docs/deployment.md).
       "workers_dev": true,
       "preview_urls": true,
-      // Workers Logs on: staging is the observable environment (its long-lived
-      // host runs at 100% traffic, so `wrangler tail` and the dashboard work —
-      // preview URLs can't be tailed).
-      "observability": {
-        "enabled": true,
-        "head_sampling_rate": 1,
-      },
       "vars": {
         // Cloudflare's always-pass Turnstile test secret. Not a real secret,
         // and staging can't use a custom-domain widget on workers.dev, so it

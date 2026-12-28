@@ -98,7 +98,17 @@ function Login() {
     }
   }, [step]);
 
+  function handleTurnstileError() {
+    setTurnstileToken(null);
+    setTurnstileError(true);
+  }
+
   function handleRetryTurnstile() {
+    // react-turnstile cannot re-inject its script after a failed load.
+    if (!window.turnstile) {
+      window.location.reload();
+      return;
+    }
     setTurnstileError(false);
     setTurnstileToken(null);
     turnstileRef.current?.reset();
@@ -225,15 +235,13 @@ function Login() {
               ref={turnstileRef}
               siteKey={TURNSTILE_SITE_KEY}
               options={{ action: "send-otp" }}
+              scriptOptions={{ onError: handleTurnstileError }}
               onSuccess={(token) => {
                 setTurnstileToken(token);
                 setTurnstileError(false);
               }}
               onExpire={() => setTurnstileToken(null)}
-              onError={() => {
-                setTurnstileToken(null);
-                setTurnstileError(true);
-              }}
+              onError={handleTurnstileError}
             />
           ) : null}
           {turnstileError ? (

@@ -6,9 +6,7 @@ export const Route = createRootRoute({
   // Avoid hiding the Turnstile widget behind a pending fallback.
   pendingMs: 1000,
   pendingComponent: () => null,
-  beforeLoad: async ({ abortController }) => {
-    const session = await fetchCurrentSession(abortController.signal);
-    return { session };
-  },
+  beforeLoad: ({ abortController }) =>
+    fetchCurrentSession(abortController.signal),
   component: Outlet,
 });
