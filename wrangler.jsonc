@@ -2,9 +2,109 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "text-alpha-centauri",
   "compatibility_date": "2026-02-05",
+  // nodejs_compat: Better Auth uses AsyncLocalStorage.
+  "compatibility_flags": ["nodejs_compat"],
+  // Workers Logs. Off by default; staging enables it below. wrangler.jsonc is
+  // the source of truth — a dashboard toggle is reverted on the next deploy.
+  "observability": { "enabled": false },
+  // Gateway Worker: owns /api/*, forwards everything else to env.ASSETS unchanged.
+  "main": "./src/worker/index.ts",
   "assets": {
+    "binding": "ASSETS",
     "not_found_handling": "single-page-application",
+    // true, not ["/api/*"], so all routing lives in the Worker and stays testable.
+    "run_worker_first": true,
   },
-  "preview_urls": true,
-  "previews": {},
+  // main/assets/compatibility_flags/observability inherit into every env below;
+  // vars and bindings do not.
+
+  // Email delivery: the `RESEND_API_KEY` secret's presence, not a var here,
+  // decides the sender — production and staging can set one via
+  // `wrangler secret put`; dev, local, and keyless previews stay on the mock
+  // sender by having no key.
+
+  // production/staging: two separate Cloudflare Workers Builds projects
+  // ("text-alpha-centauri" and "text-alpha-centauri-staging"), both
+  // Git-connected to this repo, differing by Worker name, D1 database, and
+  // per-project runtime secrets.
+  // dev/local: local dev, named "text-alpha-centauri-localhost" so a stray
+  // build can't deploy over production. local is pure Miniflare; dev binds a
+  // remote D1 database. See docs/deployment.md.
+  // database_ids come from `scripts/setup-d1.sh` (or `/launch-project`), not secrets.
+  "env": {
+    "production": {
+      "name": "text-alpha-centauri",
+      // Custom domain is the only intended entry point; the workers.dev
+      // subdomain isn't in TRUSTED_ORIGINS and has no reason to be public.
+      "workers_dev": false,
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "text-alpha-centauri-prod",
+          "database_id": "00000000-0000-0000-0000-000000000001",
+        },
+      ],
+    },
+    "staging": {
+      "name": "text-alpha-centauri-staging",
+      // Pinned, not left to Cloudflare's default: every branch preview depends
+      // on a workers.dev Preview URL existing (see TRUSTED_ORIGINS and
+      // docs/deployment.md).
+      "workers_dev": true,
+      "preview_urls": true,
+      // Workers Logs on: staging is the observable environment (its long-lived
+      // host runs at 100% traffic, so `wrangler tail` and the dashboard work —
+      // preview URLs can't be tailed).
+      "observability": {
+        "enabled": true,
+        "head_sampling_rate": 1,
+      },
+      "vars": {
+        // Cloudflare's always-pass Turnstile test secret. Not a real secret,
+        // and staging can't use a custom-domain widget on workers.dev, so it
+        // lives here. Production's real secret is set with `wrangler secret put`.
+        "TURNSTILE_SECRET_KEY": "1x0000000000000000000000000000000AA",
+        // Enables the fixed test-login code (`000000`) for `+e2e-test@`
+        // addresses. Never set on production.
+        "TEST_LOGIN_ENABLED": "true",
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "text-alpha-centauri-stage",
+          "database_id": "00000000-0000-0000-0000-000000000002",
+        },
+      ],
+    },
+    "dev": {
+      "name": "text-alpha-centauri-localhost",
+      "vars": {
+        "TEST_LOGIN_ENABLED": "true",
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "text-alpha-centauri-dev",
+          "database_id": "00000000-0000-0000-0000-000000000003",
+        },
+      ],
+    },
+    // database_id "local" is non-UUID, so DB is always the Miniflare copy.
+    "local": {
+      "name": "text-alpha-centauri-localhost",
+      "vars": {
+        // Enables `buildTestLoginOTP`'s fixed test-login code (`+e2e-test@`) —
+        // a runtime var rather than `import.meta.env.DEV` so the "off" branch
+        // stays exercisable by unit tests. Absent from production.
+        "TEST_LOGIN_ENABLED": "true",
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "text-alpha-centauri-local",
+          "database_id": "local",
+        },
+      ],
+    },
+  },
 }
