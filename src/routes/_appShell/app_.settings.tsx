@@ -1,19 +1,37 @@
-import { useEffect, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { useState } from "react";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
+import type { BrowserSession, SessionsResponse } from "../../shared/types";
 import { authClient } from "../../utils/auth-client";
 
 export const Route = createFileRoute("/_appShell/app_/settings")({
+  loader: async ({ abortController, location }) => {
+    const res = await fetch("/api/sessions", {
+      signal: abortController.signal,
+    }).catch(() => null);
+    if (res?.status === 401) {
+      throw redirect({
+        to: "/login",
+        search: { redirect: location.href },
+      });
+    }
+    if (!res || !res.ok) {
+      return {
+        sessions: [] as BrowserSession[],
+        loadError: "Could not load active sessions.",
+      };
+    }
+    const data = (await res.json()) as SessionsResponse;
+    return { sessions: data.sessions, loadError: "" };
+  },
+  pendingComponent: () => (
+    <section className="stack">
+      <h1>Settings</h1>
+      <p>Loading settings…</p>
+    </section>
+  ),
   component: SettingsPage,
 });
-
-interface BrowserSession {
-  id: string;
-  device: string;
-  current: boolean;
-  signedInAt: string;
-  lastActiveAt: string;
-}
 
 type DeleteStep = "resting" | "confirming" | "sent";
 
@@ -22,39 +40,38 @@ const DELETE_REQUEST_FAILED =
 const CONNECTION_FAILED =
   "Something went wrong. Check your connection and try again.";
 
+function formatTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
+
 function SettingsPage() {
   const { email } = Route.useRouteContext();
-  const [sessions, setSessions] = useState<BrowserSession[]>([]);
-  const [sessionsError, setSessionsError] = useState("");
-  const [endingSessionId, setEndingSessionId] = useState<string | null>(null);
+  const loaderData = Route.useLoaderData();
+  const [revokedSessionIds, setRevokedSessionIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [actionError, setActionError] = useState("");
+  const [endingSessionIds, setEndingSessionIds] = useState<Set<string>>(
+    () => new Set(),
+  );
 
   const [deleteStep, setDeleteStep] = useState<DeleteStep>("resting");
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
 
-  useEffect(() => {
-    let active = true;
-    void fetch("/api/sessions")
-      .then(async (res) => {
-        if (!active) return;
-        if (!res.ok) {
-          setSessionsError("Could not load active sessions.");
-          return;
-        }
-        const data = (await res.json()) as { sessions: BrowserSession[] };
-        setSessions(data.sessions);
-      })
-      .catch(() => {
-        if (active) setSessionsError("Could not load active sessions.");
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const sessions = loaderData.sessions.filter(
+    (s) => !revokedSessionIds.has(s.id),
+  );
+  const sessionsError = actionError || loaderData.loadError;
 
   async function handleEndSession(sessionId: string) {
-    setEndingSessionId(sessionId);
-    setSessionsError("");
+    setEndingSessionIds((prev) => new Set(prev).add(sessionId));
+    setActionError("");
     try {
       const res = await fetch(
         `/api/sessions/${encodeURIComponent(sessionId)}`,
@@ -63,14 +80,18 @@ function SettingsPage() {
         },
       );
       if (!res.ok) {
-        setSessionsError("Could not sign out that session.");
+        setActionError("Could not sign out that session.");
         return;
       }
-      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      setRevokedSessionIds((prev) => new Set(prev).add(sessionId));
     } catch {
-      setSessionsError(CONNECTION_FAILED);
+      setActionError(CONNECTION_FAILED);
     } finally {
-      setEndingSessionId(null);
+      setEndingSessionIds((prev) => {
+        const next = new Set(prev);
+        next.delete(sessionId);
+        return next;
+      });
     }
   }
 
@@ -80,7 +101,7 @@ function SettingsPage() {
     try {
       const { error } = await authClient.deleteUser({ callbackURL: "/" });
       if (error) {
-        setDeleteError(DELETE_REQUEST_FAILED);
+        setDeleteError(error.message || DELETE_REQUEST_FAILED);
         return;
       }
       setDeleteStep("sent");
@@ -111,26 +132,32 @@ function SettingsPage() {
         ) : null}
         {sessions.length > 0 ? (
           <ul>
-            {sessions.map((session) => (
-              <li key={session.id} className="row">
-                <span>
-                  {session.device}
-                  {session.current ? " (this browser)" : ""}
-                </span>
-                {!session.current ? (
-                  <button
-                    type="button"
-                    disabled={endingSessionId === session.id}
-                    onClick={() => void handleEndSession(session.id)}
+            {sessions.map((session) => {
+              const isEnding = endingSessionIds.has(session.id);
+              return (
+                <li key={session.id} className="row">
+                  <span
+                    title={`Signed in ${formatTimestamp(session.signedInAt)}`}
                   >
-                    {endingSessionId === session.id
-                      ? "Signing out…"
-                      : "Sign out"}
-                  </button>
-                ) : null}
-              </li>
-            ))}
+                    {session.device}
+                    {session.current ? " (this browser)" : ""} — last active{" "}
+                    {formatTimestamp(session.lastActiveAt)}
+                  </span>
+                  {!session.current ? (
+                    <button
+                      type="button"
+                      disabled={isEnding}
+                      onClick={() => void handleEndSession(session.id)}
+                    >
+                      {isEnding ? "Signing out…" : "Sign out"}
+                    </button>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
+        ) : !sessionsError ? (
+          <p>No active sessions.</p>
         ) : null}
       </section>
 

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  assertSafeProductionTurnstileKey,
+  isTestTurnstileSiteKey,
   resolveTurnstileSiteKey,
   TEST_TURNSTILE_SITE_KEY,
   TURNSTILE_SITE_KEY_BY_ENV,
@@ -36,5 +38,42 @@ describe("resolveTurnstileSiteKey", () => {
         VITE_TURNSTILE_SITE_KEY: "0xEXPLICIToverride000",
       }),
     ).toBe("0xEXPLICIToverride000");
+  });
+});
+
+describe("assertSafeProductionTurnstileKey", () => {
+  it("detects Cloudflare test site keys", () => {
+    expect(isTestTurnstileSiteKey(TEST_TURNSTILE_SITE_KEY)).toBe(true);
+    expect(isTestTurnstileSiteKey("0x4AAAAAAArealSiteKey000")).toBe(false);
+  });
+
+  it("refuses production builds with a test key unless explicitly opted out", () => {
+    expect(() =>
+      assertSafeProductionTurnstileKey(
+        { CLOUDFLARE_ENV: "production" },
+        TEST_TURNSTILE_SITE_KEY,
+      ),
+    ).toThrow(/test Turnstile site key/i);
+
+    expect(() =>
+      assertSafeProductionTurnstileKey(
+        { CLOUDFLARE_ENV: "production", ALLOW_TEST_TURNSTILE_KEY: "1" },
+        TEST_TURNSTILE_SITE_KEY,
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      assertSafeProductionTurnstileKey(
+        { CLOUDFLARE_ENV: "production" },
+        "0x4AAAAAAArealSiteKey000",
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      assertSafeProductionTurnstileKey(
+        { CLOUDFLARE_ENV: "staging" },
+        TEST_TURNSTILE_SITE_KEY,
+      ),
+    ).not.toThrow();
   });
 });

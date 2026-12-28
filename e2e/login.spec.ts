@@ -38,7 +38,9 @@ test.describe("authentication and account lifecycle", () => {
     await page.getByRole("button", { name: "Log out" }).click();
 
     await expect(page).toHaveURL(/\/$/);
-    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Sign in", exact: true }),
+    ).toBeVisible();
   });
 
   test("lists active sessions and deletes account via emailed confirmation link", async ({

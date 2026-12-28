@@ -10,27 +10,23 @@ import type { WorkerEnv } from "./env";
  *    send quota across send-OTP and account-deletion emails. Uncapped on mock
  *    (`RESEND_API_KEY` absent) unless `SEND_OTP_DAILY_CAP` is explicitly set.
  *
- * Split into `peek*` (before Better Auth) and `record*` (only on HTTP 200) so
- * rejected requests never spend email budget.
+ * Uses atomic conditional upserts (`reserve*`) *before* awaiting Better Auth /
+ * Resend so concurrent bursts cannot race past the limit, and pairs them with
+ * `refund*` when Better Auth rejects the request (non-200). Expired rows are
+ * pruned by the daily cron job (`src/worker/cleanup.ts`), never on the login
+ * hot path.
  */
 
 export const WINDOW_MS = 10 * 60 * 1000;
 
-const MAX_PER_WINDOW = 5;
+export const MAX_PER_WINDOW = 5;
 
 export const DEFAULT_DAILY_CAP = 90;
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface ThrottleStatus {
   allowed: boolean;
   /** Whole seconds until the window resets (0 when allowed). */
   retryAfter: number;
-}
-
-interface ThrottleRow {
-  count: number;
-  windowStart: number;
 }
 
 function utcDay(now: number): string {
@@ -61,34 +57,16 @@ export function resolveDailyCap(
   return resendApiKey ? DEFAULT_DAILY_CAP : Number.POSITIVE_INFINITY;
 }
 
-export async function peekOtpSendBudget(
+/**
+ * Atomically claim one slot from `email`'s per-window OTP budget.
+ * Returns `{ allowed: true, retryAfter: 0 }` iff the slot was reserved.
+ */
+export async function reserveOtpSendBudget(
   db: WorkerEnv["DB"],
   email: string,
   now: number = Date.now(),
 ): Promise<ThrottleStatus> {
-  const row = await db
-    .prepare(
-      `SELECT "count", "windowStart" FROM "otpSendThrottle" WHERE "email" = ?1`,
-    )
-    .bind(email)
-    .first<ThrottleRow>();
-
-  if (!row) return { allowed: true, retryAfter: 0 };
-
-  const windowActive = now - row.windowStart < WINDOW_MS;
-  if (windowActive && row.count >= MAX_PER_WINDOW) {
-    const secondsLeft = Math.ceil((row.windowStart + WINDOW_MS - now) / 1000);
-    return { allowed: false, retryAfter: Math.max(secondsLeft, 1) };
-  }
-  return { allowed: true, retryAfter: 0 };
-}
-
-export async function recordOtpSend(
-  db: WorkerEnv["DB"],
-  email: string,
-  now: number = Date.now(),
-): Promise<void> {
-  await db
+  const { meta } = await db
     .prepare(
       `INSERT INTO "otpSendThrottle" ("email", "count", "windowStart")
        VALUES (?1, 1, ?2)
@@ -100,47 +78,89 @@ export async function recordOtpSend(
          "windowStart" = CASE
            WHEN ?2 - "windowStart" >= ?3 THEN ?2
            ELSE "windowStart"
-         END`,
+         END
+       WHERE (?2 - "windowStart" >= ?3) OR ("count" < ?4)`,
+    )
+    .bind(email, now, WINDOW_MS, MAX_PER_WINDOW)
+    .run();
+
+  if (meta.changes > 0) {
+    return { allowed: true, retryAfter: 0 };
+  }
+
+  const row = await db
+    .prepare(`SELECT "windowStart" FROM "otpSendThrottle" WHERE "email" = ?1`)
+    .bind(email)
+    .first<{ windowStart: number }>();
+  const secondsLeft = row
+    ? Math.ceil((row.windowStart + WINDOW_MS - now) / 1000)
+    : Math.ceil(WINDOW_MS / 1000);
+  return { allowed: false, retryAfter: Math.max(secondsLeft, 1) };
+}
+
+/**
+ * Release a previously reserved per-email slot when downstream sending failed
+ * or was rejected by Better Auth.
+ */
+export async function refundOtpSendBudget(
+  db: WorkerEnv["DB"],
+  email: string,
+  now: number = Date.now(),
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE "otpSendThrottle"
+       SET "count" = MAX("count" - 1, 0)
+       WHERE "email" = ?1 AND ?2 - "windowStart" < ?3`,
     )
     .bind(email, now, WINDOW_MS)
     .run();
-
-  await db
-    .prepare(`DELETE FROM "otpSendThrottle" WHERE "windowStart" < ?1`)
-    .bind(now - WINDOW_MS)
-    .run();
 }
 
-export async function peekDailySendCap(
+/**
+ * Atomically claim one slot from the app-wide UTC daily outbound email cap.
+ * Skips D1 completely when `cap` is uncapped (`Infinity`).
+ */
+export async function reserveDailySendCap(
   db: WorkerEnv["DB"],
   cap: number,
   now: number = Date.now(),
 ): Promise<ThrottleStatus> {
-  const row = await db
-    .prepare(`SELECT "count" FROM "otpSendDaily" WHERE "day" = ?1`)
-    .bind(utcDay(now))
-    .first<{ count: number }>();
-
-  if ((row?.count ?? 0) >= cap) {
-    return { allowed: false, retryAfter: secondsToNextUtcMidnight(now) };
+  if (!Number.isFinite(cap)) {
+    return { allowed: true, retryAfter: 0 };
   }
-  return { allowed: true, retryAfter: 0 };
+
+  const { meta } = await db
+    .prepare(
+      `INSERT INTO "otpSendDaily" ("day", "count")
+       VALUES (?1, 1)
+       ON CONFLICT ("day") DO UPDATE SET "count" = "count" + 1
+       WHERE "count" < ?2`,
+    )
+    .bind(utcDay(now), cap)
+    .run();
+
+  if (meta.changes > 0) {
+    return { allowed: true, retryAfter: 0 };
+  }
+
+  return { allowed: false, retryAfter: secondsToNextUtcMidnight(now) };
 }
 
-export async function recordDailySend(
+/**
+ * Release a previously reserved global daily slot when downstream sending
+ * failed or was rejected by Better Auth.
+ */
+export async function refundDailySendCap(
   db: WorkerEnv["DB"],
   now: number = Date.now(),
 ): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO "otpSendDaily" ("day", "count") VALUES (?1, 1)
-       ON CONFLICT ("day") DO UPDATE SET "count" = "count" + 1`,
+      `UPDATE "otpSendDaily"
+       SET "count" = MAX("count" - 1, 0)
+       WHERE "day" = ?1`,
     )
     .bind(utcDay(now))
-    .run();
-
-  await db
-    .prepare(`DELETE FROM "otpSendDaily" WHERE "day" < ?1`)
-    .bind(utcDay(now - 2 * DAY_MS))
     .run();
 }

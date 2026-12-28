@@ -8,7 +8,10 @@
  *    one-time codes or deletion links to stdout/Worker logs.
  */
 
+import { APP_NAME, EMAIL_FROM } from "../../shared/app-config";
 import { signInHtml } from "./sign-in-html";
+
+export { APP_NAME, EMAIL_FROM };
 
 export type OtpEmailType =
   | "sign-in"
@@ -44,15 +47,6 @@ export interface EmailSenderEnv {
   RESEND_API_KEY?: string;
 }
 
-/** Display name used in email subjects and bodies. Update during setup. */
-export const APP_NAME = "text-alpha-centauri";
-
-/**
- * `From:` address on every Resend send. Must match a verified domain in the
- * Resend account behind `RESEND_API_KEY`. Update during project setup.
- */
-export const EMAIL_FROM = "noreply@text-alpha-centauri.example.com";
-
 /**
  * No-network sender: keeps a bounded history in memory and delivers nothing.
  * Never logs credentials (OTPs or deletion URLs) to console.
@@ -84,6 +78,7 @@ export class MockEmailSender implements EmailSender {
 }
 
 const RESEND_ENDPOINT = "https://api.resend.com/emails";
+const RESEND_TIMEOUT_MS = 10_000;
 
 export class ResendEmailSender implements EmailSender {
   #apiKey: string;
@@ -136,13 +131,11 @@ export class ResendEmailSender implements EmailSender {
         text: msg.text,
         html: msg.html,
       }),
+      signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
     });
 
     if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      throw new Error(
-        `Resend rejected the ${msg.kind} (${res.status})${detail ? `: ${detail}` : ""}`,
-      );
+      throw new Error(`Resend rejected the ${msg.kind} (${res.status})`);
     }
   }
 }

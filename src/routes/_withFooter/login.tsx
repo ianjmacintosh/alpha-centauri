@@ -4,7 +4,6 @@ import {
   redirect,
   useLocation,
   useNavigate,
-  useRouter,
 } from "@tanstack/react-router";
 import { Turnstile, type TurnstileInstance } from "@marsidev/react-turnstile";
 
@@ -16,7 +15,7 @@ export const Route = createFileRoute("/_withFooter/login")({
     redirect: parseReturnTo(search.redirect),
   }),
   beforeLoad: ({ context, search }) => {
-    if (context.email) {
+    if (context.session) {
       throw redirect({ href: search.redirect ?? "/app" });
     }
   },
@@ -47,9 +46,8 @@ if (!TURNSTILE_SITE_KEY) {
   );
 }
 
-const TURNSTILE_INCOMPLETE = "Complete the challenge, then try again.";
 const TURNSTILE_UNAVAILABLE =
-  "Bot check could not load. Reload the page and try again.";
+  "Bot check could not load. Check your connection or ad blocker, then retry.";
 const SEND_FAILED = "We couldn't send a code right now. Try again in a moment.";
 const VERIFY_FAILED = "That code didn't work. Check it or request a new one.";
 const CONNECTION_FAILED =
@@ -57,26 +55,54 @@ const CONNECTION_FAILED =
 
 function Login() {
   const navigate = useNavigate();
-  const router = useRouter();
   const { redirect: returnTo } = Route.useSearch();
   const hash = useLocation({ select: (loc) => loc.hash });
 
   const initialLink = parseSignInLink(hash);
+  const [appliedHash, setAppliedHash] = useState(hash);
   const [step, setStep] = useState<Step>(initialLink ? "code" : "email");
   const [email, setEmail] = useState(initialLink?.email ?? "");
   const [code, setCode] = useState(initialLink?.code ?? "");
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
-  const [turnstileError, setTurnstileError] = useState(false);
+  const [turnstileError, setTurnstileError] = useState(!TURNSTILE_SITE_KEY);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const turnstileRef = useRef<TurnstileInstance | undefined>(undefined);
   const codeInputRef = useRef<HTMLInputElement | null>(null);
+
+  if (hash !== appliedHash) {
+    setAppliedHash(hash);
+    const parsed = parseSignInLink(hash);
+    if (parsed) {
+      setEmail(parsed.email);
+      setCode(parsed.code);
+      setStep("code");
+      setError("");
+    }
+  }
+
+  // Strip the sign-in OTP fragment from the URL bar once consumed so it does
+  // not linger in browser history or screenshots.
+  useEffect(() => {
+    if (!parseSignInLink(hash)) return;
+    window.history.replaceState(
+      null,
+      "",
+      window.location.pathname + window.location.search,
+    );
+  }, [hash]);
 
   useEffect(() => {
     if (step === "code") {
       codeInputRef.current?.focus();
     }
   }, [step]);
+
+  function handleRetryTurnstile() {
+    setTurnstileError(false);
+    setTurnstileToken(null);
+    turnstileRef.current?.reset();
+  }
 
   async function handleSendCode(e: React.FormEvent) {
     e.preventDefault();
@@ -88,7 +114,11 @@ function Login() {
       return;
     }
     if (!turnstileToken) {
-      setError(turnstileError ? TURNSTILE_UNAVAILABLE : TURNSTILE_INCOMPLETE);
+      setError(
+        turnstileError
+          ? TURNSTILE_UNAVAILABLE
+          : "Complete the challenge, then try again.",
+      );
       return;
     }
 
@@ -141,15 +171,16 @@ function Login() {
       if (verifyError) {
         setCode("");
         setError(verifyError.message || VERIFY_FAILED);
-        setPending(false);
         codeInputRef.current?.focus();
         return;
       }
 
-      await router.invalidate();
-      void navigate({ href: returnTo ?? "/app" });
+      // Root `beforeLoad` re-fetches `/api/me` on navigation, so a single
+      // navigate cleanly enters the authenticated shell without racing.
+      await navigate({ href: returnTo ?? "/app" });
     } catch {
       setError(CONNECTION_FAILED);
+    } finally {
       setPending(false);
     }
   }
@@ -158,7 +189,7 @@ function Login() {
     setError("");
     setCode("");
     setTurnstileToken(null);
-    setTurnstileError(false);
+    setTurnstileError(!TURNSTILE_SITE_KEY);
     setStep("email");
   }
 
@@ -205,13 +236,31 @@ function Login() {
               }}
             />
           ) : null}
+          {turnstileError ? (
+            <div className="row">
+              <p role="alert" className="error-text">
+                {TURNSTILE_UNAVAILABLE}
+              </p>
+              {TURNSTILE_SITE_KEY ? (
+                <button
+                  type="button"
+                  onClick={handleRetryTurnstile}
+                  disabled={pending}
+                >
+                  Retry bot check
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           <div>
             <button type="submit" disabled={pending || !turnstileToken}>
               {pending
                 ? "Sending…"
-                : !turnstileToken
-                  ? "Verifying…"
-                  : "Send Code"}
+                : turnstileError
+                  ? "Bot check unavailable"
+                  : !turnstileToken
+                    ? "Verifying…"
+                    : "Send Code"}
             </button>
           </div>
         </form>

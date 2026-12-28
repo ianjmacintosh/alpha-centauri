@@ -21,6 +21,11 @@ export const TURNSTILE_SITE_KEY_BY_ENV: Record<string, string> = {
   local: TEST_TURNSTILE_SITE_KEY,
 };
 
+/** Matches Cloudflare's documented Turnstile test site keys (1x/2x/3x000...). */
+export function isTestTurnstileSiteKey(siteKey: string): boolean {
+  return /^[123]x0{10,}[A-Za-z0-9]{2}$/.test(siteKey);
+}
+
 /**
  * The Turnstile site key to bake into this build. An explicit
  * `VITE_TURNSTILE_SITE_KEY` in the environment wins (e.g. CI e2e); then the
@@ -36,28 +41,66 @@ export function resolveTurnstileSiteKey(
   );
 }
 
+/**
+ * Guard production builds against accidentally shipping Cloudflare's test
+ * Turnstile site key. Opt out temporarily for a pre-Turnstile initial deploy
+ * with `ALLOW_TEST_TURNSTILE_KEY=1`.
+ */
+export function assertSafeProductionTurnstileKey(
+  env: Record<string, string | undefined>,
+  siteKey: string,
+): void {
+  if (
+    env.CLOUDFLARE_ENV === "production" &&
+    isTestTurnstileSiteKey(siteKey) &&
+    env.ALLOW_TEST_TURNSTILE_KEY !== "1"
+  ) {
+    throw new Error(
+      "Refusing production build with Cloudflare's test Turnstile site key. " +
+        "Replace TURNSTILE_SITE_KEY_BY_ENV.production in vite.config.ts with " +
+        "your real 0x4... site key (or set ALLOW_TEST_TURNSTILE_KEY=1 for an " +
+        "initial pre-Turnstile deploy).",
+    );
+  }
+}
+
 // https://vite.dev/config/
-export default defineConfig({
-  // Bake the resolved Turnstile site key and CLOUDFLARE_ENV in at build time,
-  // so each Workers Builds project's Build command only needs `CLOUDFLARE_ENV`
-  // (see docs/deployment.md).
-  define: {
-    "import.meta.env.VITE_TURNSTILE_SITE_KEY": JSON.stringify(
-      resolveTurnstileSiteKey(process.env),
-    ),
-    "import.meta.env.CLOUDFLARE_ENV": JSON.stringify(
-      process.env.CLOUDFLARE_ENV ?? null,
-    ),
-  },
-  plugins: [
-    tanstackRouter({ target: "react", autoCodeSplitting: true }),
-    react(),
-    cloudflare({
-      // `scripts/e2e-server.sh` points the e2e server at its own state
-      // directory, so it never shares local D1 files with a dev server.
-      persistState: process.env.CLOUDFLARE_PERSIST_DIR
-        ? { path: process.env.CLOUDFLARE_PERSIST_DIR }
-        : true,
-    }),
-  ],
+export default defineConfig(({ command }) => {
+  const turnstileSiteKey = resolveTurnstileSiteKey(process.env);
+  if (command === "build") {
+    assertSafeProductionTurnstileKey(process.env, turnstileSiteKey);
+  }
+
+  return {
+    // Bake the resolved Turnstile site key and CLOUDFLARE_ENV in at build time,
+    // so each Workers Builds project's Build command only needs `CLOUDFLARE_ENV`
+    // (see docs/deployment.md).
+    define: {
+      "import.meta.env.VITE_TURNSTILE_SITE_KEY":
+        JSON.stringify(turnstileSiteKey),
+      "import.meta.env.CLOUDFLARE_ENV": JSON.stringify(
+        process.env.CLOUDFLARE_ENV ?? null,
+      ),
+    },
+    plugins: [
+      {
+        name: "inject-turnstile-meta",
+        transformIndexHtml(html) {
+          return html.replace(
+            "</head>",
+            `    <meta name="turnstile-site-key" content="${turnstileSiteKey}" />\n  </head>`,
+          );
+        },
+      },
+      tanstackRouter({ target: "react", autoCodeSplitting: true }),
+      react(),
+      cloudflare({
+        // `scripts/e2e-server.sh` points the e2e server at its own state
+        // directory, so it never shares local D1 files with a dev server.
+        persistState: process.env.CLOUDFLARE_PERSIST_DIR
+          ? { path: process.env.CLOUDFLARE_PERSIST_DIR }
+          : true,
+      }),
+    ],
+  };
 });

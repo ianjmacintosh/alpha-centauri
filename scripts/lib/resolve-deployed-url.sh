@@ -1,11 +1,20 @@
 # Shared by verify-deployment.sh and e2e.sh: resolves what "staging" /
 # "production" (+ an optional arg) means as an actual base URL.
 #
-# Replace PRODUCTION_BASE_URL and WORKERS_SUBDOMAIN during project setup
-# (see docs/deployment.md and /launch-project).
+# Replace WORKERS_SUBDOMAIN during project setup (see docs/deployment.md and
+# /launch-project). Production domain and staging Worker name are read from
+# `src/shared/app-config.ts` and `wrangler.jsonc`.
 
-PRODUCTION_BASE_URL="https://text-alpha-centauri.example.com"
-STAGING_WORKER="text-alpha-centauri-staging"
+_RESOLVE_REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+_PROD_DOMAIN="$(sed -n 's/^export const PRODUCTION_DOMAIN = "\([^"]*\)";/\1/p' "${_RESOLVE_REPO_ROOT}/src/shared/app-config.ts" | head -n1)"
+PRODUCTION_BASE_URL="https://${_PROD_DOMAIN}"
+STAGING_WORKER="$(node -e '
+  const fs = require("node:fs");
+  const raw = fs.readFileSync(process.argv[1], "utf8")
+    .replace(/^\s*\/\/.*$/gm, "")
+    .replace(/,(\s*[}\]])/g, "$1");
+  console.log(JSON.parse(raw).env.staging.name);
+' "${_RESOLVE_REPO_ROOT}/wrangler.jsonc")"
 WORKERS_SUBDOMAIN="<account-subdomain>"
 
 resolve_deployed_url() {

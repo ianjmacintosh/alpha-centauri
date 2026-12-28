@@ -43,7 +43,7 @@ describe("trusted-origins", () => {
     ]);
   });
 
-  it("matches wildcard and case-insensitive host patterns", () => {
+  it("matches single-label wildcard and numeric port patterns safely", () => {
     expect(
       matchesHostPattern(
         "ABC12345-text-alpha-centauri-staging.myorg.workers.dev",
@@ -52,13 +52,21 @@ describe("trusted-origins", () => {
     ).toBe(true);
     expect(
       matchesHostPattern(
+        "evil.sub-text-alpha-centauri-staging.myorg.workers.dev",
+        "*-text-alpha-centauri-staging.myorg.workers.dev",
+      ),
+    ).toBe(false);
+    expect(
+      matchesHostPattern(
         "other-worker.myorg.workers.dev",
         "*-text-alpha-centauri-staging.myorg.workers.dev",
       ),
     ).toBe(false);
+    expect(matchesHostPattern("localhost:5174", "localhost:*")).toBe(true);
+    expect(matchesHostPattern("localhost:evil.com", "localhost:*")).toBe(false);
   });
 
-  it("validates mutating request Origin headers safely", () => {
+  it("validates mutating request Origin headers and rejects HTTP downgrades", () => {
     expect(isTrustedRequestOrigin(null, "localhost:5173", [])).toBe(false);
     expect(isTrustedRequestOrigin("not-a-url", "localhost:5173", [])).toBe(
       false,
@@ -69,6 +77,15 @@ describe("trusted-origins", () => {
     expect(
       isTrustedRequestOrigin("https://evil.example", "localhost:5173", []),
     ).toBe(false);
+    // Non-loopback HTTP origins are rejected even when host matches.
+    expect(
+      isTrustedRequestOrigin("http://app.example.com", "app.example.com", [
+        "https://app.example.com",
+      ]),
+    ).toBe(false);
+    expect(
+      isTrustedRequestOrigin("https://app.example.com", "app.example.com", []),
+    ).toBe(true);
     // A Host header containing `*` must not act as a wildcard.
     expect(isTrustedRequestOrigin("https://evil.example", "*", [])).toBe(false);
     expect(
@@ -76,6 +93,11 @@ describe("trusted-origins", () => {
         "https://*-stage.example.workers.dev",
       ]),
     ).toBe(true);
+    expect(
+      isTrustedRequestOrigin("http://abc-stage.example.workers.dev", "other", [
+        "https://*-stage.example.workers.dev",
+      ]),
+    ).toBe(false);
   });
 
   it("resolves requestOrigin only for allowed hosts", () => {

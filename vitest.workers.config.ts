@@ -22,8 +22,8 @@ export default defineConfig(async () => {
           bindings: {
             // Consumed by test/apply-migrations.ts.
             TEST_MIGRATIONS: migrations,
-            // A Cloudflare secret in real environments; fixed here.
-            BETTER_AUTH_SECRET: "test-secret-0000000000000000000000000000",
+            // A Cloudflare secret in real environments; high-entropy fixed value here.
+            BETTER_AUTH_SECRET: "7fK9pQ2xLm4nR8vW1zB6cD3gH5jN0tY9aE2uI4oS8kX=",
             // The send-OTP gate checks presence (empty => 503). Seam 1 tests
             // stub the verifier itself; the real `verifyTurnstile` is covered
             // in src/worker/turnstile.test.ts.

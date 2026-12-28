@@ -28,7 +28,6 @@ export const TEST_EMAILS = {
   // --- E2E tests ---
   e2eLogin: "delivered+e2e-login+e2e-test@resend.dev",
   e2eDeleteAccount: "delivered+e2e-delete+e2e-test@resend.dev",
-  e2eRedirect: "delivered+e2e-redirect+e2e-test@resend.dev",
   e2eSignedInInfo: "delivered+e2e-signed-in-info+e2e-test@resend.dev",
 
   // --- Deployed smoke test (deliberately no +e2e-test@ marker) ---

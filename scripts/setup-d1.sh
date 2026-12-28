@@ -15,7 +15,7 @@ fi
 TOTAL_STAGES=6
 _STAGE_INDEX=0
 SKIPPED=()
-APP_SLUG="text-alpha-centauri"
+APP_SLUG="$(node -e 'console.log(require("./package.json").name)')"
 WRANGLER_CONFIG="wrangler.jsonc"
 UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 
@@ -70,9 +70,18 @@ extract_uuid() {
 
 record_db_id() {
   local env="$1" id="$2"
-  perl -0pi -e "s/(\"database_name\":\s*\"${APP_SLUG}-${env}\",\s*\n\s*\"database_id\":\s*)\"[^\"]*\"/\${1}\"${id}\"/" \
-    "$WRANGLER_CONFIG"
-  if grep -q "\"${id}\"" "$WRANGLER_CONFIG"; then
+  if node -e '
+    const fs = require("node:fs");
+    const [file, dbName, newId] = process.argv.slice(1);
+    const content = fs.readFileSync(file, "utf8");
+    const escaped = dbName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(
+      `("database_name"\\s*:\\s*"${escaped}"[\\s\\S]*?"database_id"\\s*:\\s*)"[^"]*"`,
+    );
+    if (!pattern.test(content)) process.exit(1);
+    const updated = content.replace(pattern, (_, prefix) => `${prefix}"${newId}"`);
+    fs.writeFileSync(file, updated);
+  ' "$WRANGLER_CONFIG" "${APP_SLUG}-${env}" "$id"; then
     printf '  %s✓ recorded%s %s-%s → %s in %s\n' \
       "$GREEN" "$RESET" "$APP_SLUG" "$env" "$id" "$WRANGLER_CONFIG"
   else

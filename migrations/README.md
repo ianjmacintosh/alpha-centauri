@@ -11,6 +11,9 @@ Numbered SQL migration files applied to each Cloudflare D1 database with
 - `0002_send_otp_rate_limiting.sql` — Better Auth's `rateLimit` table
   (per-IP/path) plus `otpSendThrottle` (per-email fixed window) and
   `otpSendDaily` (app-wide UTC daily outbound email cap).
+- `0003_indexes_for_cleanup_and_throttles.sql` — Indexes on expiration and
+  window timestamps (`session`, `verification`, `otpSendThrottle`, `rateLimit`)
+  to keep active-session queries and daily scheduled cleanup fast.
 
 ## Conventions
 
