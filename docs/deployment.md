@@ -25,12 +25,12 @@ Because `CLOUDFLARE_ENV` is passed inline in the Build command, everything else 
 
 ## Environments
 
-| Environment  | Workers Builds Project     | D1 Database   | `TEST_LOGIN_ENABLED` | Email Delivery                                                      |
-| ------------ | -------------------------- | ------------- | -------------------- | ------------------------------------------------------------------- |
-| `production` | `<app>`                    | `<app>-prod`  | unset (never set)    | Real Resend (`RESEND_API_KEY` required; fails closed 503 if absent) |
-| `staging`    | `<app>-staging`            | `<app>-stage` | `"true"`             | Mock by default, or Resend if `RESEND_API_KEY` is set on staging    |
-| `dev`        | — (local Vite + remote D1) | `<app>-dev`   | `"true"`             | Mock (`RESEND_API_KEY` unset)                                       |
-| `local`      | — (local Vite + Miniflare) | `<app>-local` | `"true"`             | Mock (`RESEND_API_KEY` unset)                                       |
+| Environment  | Workers Builds Project     | D1 Database   | `TEST_LOGIN_ENABLED` | Email Delivery                                                       |
+| ------------ | -------------------------- | ------------- | -------------------- | -------------------------------------------------------------------- |
+| `production` | `<app>`                    | `<app>-prod`  | unset (never set)    | Real Resend (`RESEND_API_KEY` required; fails closed 503 if absent)  |
+| `staging`    | `<app>-staging`            | `<app>-stage` | `"true"`             | Mock by default (only set `RESEND_API_KEY` behind Cloudflare Access) |
+| `dev`        | — (local Vite + remote D1) | `<app>-dev`   | `"true"`             | Mock (`RESEND_API_KEY` unset)                                        |
+| `local`      | — (local Vite + Miniflare) | `<app>-local` | `"true"`             | Mock (`RESEND_API_KEY` unset)                                        |
 
 ## Secrets (Not Committed)
 
@@ -44,7 +44,9 @@ npx wrangler secret put RESEND_API_KEY --name <app>
 
 # Staging (TURNSTILE_SECRET_KEY is already the always-pass test secret in wrangler.jsonc)
 openssl rand -base64 32 | npx wrangler secret put BETTER_AUTH_SECRET --name <app>-staging
-# Optional: set RESEND_API_KEY on staging if you want real test emails there too
+# Do NOT set a real RESEND_API_KEY on staging unless the workers.dev host is
+# gated behind Cloudflare Access — staging uses Cloudflare's always-pass test
+# Turnstile secret, so an open staging Worker with a live key is an open relay.
 ```
 
 For local development, copy `.dev.vars.example` to `.dev.vars` (gitignored) and replace `BETTER_AUTH_SECRET` with `openssl rand -base64 32`.

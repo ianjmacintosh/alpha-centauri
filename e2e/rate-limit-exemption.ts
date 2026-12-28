@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { E2E_RATE_LIMIT_EXEMPT_IP } from "../src/worker/rate-limit-exemption";
+import { E2E_RATE_LIMIT_EXEMPT_IP } from "../src/shared/rate-limit-exemption";
 
 const RATE_LIMITED_PATHS = [
   "**/api/auth/email-otp/send-verification-otp",

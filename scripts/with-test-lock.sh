@@ -10,7 +10,9 @@
 
 set -uo pipefail
 
-LOCK_FILE="${APP_TEST_LOCK:-/tmp/text-alpha-centauri-heavy-tests.lock}"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_HASH="$(printf '%s' "$REPO_ROOT" | sha256sum | cut -c1-12)"
+LOCK_FILE="${APP_TEST_LOCK:-/tmp/alpha-centauri-heavy-tests-${REPO_HASH}.lock}"
 
 is_vitest_watch() {
   [[ "${1:-}" == "vitest" && -t 1 && -z "${CI:-}" ]] || return 1

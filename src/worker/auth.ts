@@ -86,8 +86,10 @@ export function createAuth(
       // Rolling 30-day session, bumped at most once a day of activity.
       expiresIn: 30 * DAY,
       updateAge: 1 * DAY,
-      // Signed 5-minute cookie cache skips repeated D1 reads on every request.
-      cookieCache: { enabled: true, maxAge: 5 * MINUTE },
+      // Keep cookieCache off so remote session revocation and account deletion
+      // take effect immediately across all devices instead of waiting for a
+      // cached session cookie to expire.
+      cookieCache: { enabled: false },
     },
     user: {
       // Account deletion sends an emailed confirmation link instead of deleting

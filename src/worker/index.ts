@@ -1,23 +1,24 @@
 import { Hono } from "hono";
 
 import { createAuth, currentSession } from "./auth";
+import { pruneExpiredAuthRows } from "./cleanup";
 import { getMockSender } from "./email/sender";
 import type { WorkerEnv } from "./env";
 import {
-  peekDailySendCap,
-  peekOtpSendBudget,
-  recordDailySend,
-  recordOtpSend,
+  refundDailySendCap,
+  refundOtpSendBudget,
+  reserveDailySendCap,
+  reserveOtpSendBudget,
   resolveDailyCap,
 } from "./otp-send-throttle";
 import { isRateLimitExempt } from "./rate-limit-exemption";
 import { endSession, listSessions } from "./sessions";
 import {
   CURRENT_ENVIRONMENT_HOSTS,
+  hostnameInList,
   IS_PRODUCTION_ENVIRONMENT,
   isTrustedRequestOrigin,
-  matchesHostPattern,
-  PRODUCTION_HOST,
+  PRODUCTION_HOSTS,
 } from "./trusted-origins";
 import { verifyTurnstile, type TurnstileVerifier } from "./turnstile";
 
@@ -49,6 +50,40 @@ export function createApp(deps: AppDeps = {}) {
     deps.isProductionEnvironment ?? IS_PRODUCTION_ENVIRONMENT;
   const app = new Hono<{ Bindings: WorkerEnv }>();
 
+  const isProductionEmailUnavailable = (
+    host: string,
+    env: WorkerEnv,
+  ): boolean =>
+    (turnstileStrict || hostnameInList(host, PRODUCTION_HOSTS)) &&
+    !env.RESEND_API_KEY;
+
+  /**
+   * Structured JSON error handler so API clients never receive plain-text 500s.
+   * Logs stack frames but not `err.message`, which could carry a credential.
+   */
+  app.onError((err, c) => {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "unhandled_worker_error",
+        method: c.req.method,
+        path: c.req.path,
+        errorName: err.name,
+        stack: err.stack?.split("\n").filter((line) => /^\s+at /.test(line)),
+      }),
+    );
+    return c.json({ error: "Internal server error" }, 500);
+  });
+
+  /** Baseline security headers on all Worker-served responses. */
+  app.use("*", async (c, next) => {
+    await next();
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("X-Frame-Options", "DENY");
+    c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+    c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  });
+
   /**
    * CSRF origin check on every state-changing `/api/*` request outside
    * `/api/auth/*` (Better Auth checks origins on its own routes). External
@@ -73,18 +108,24 @@ export function createApp(deps: AppDeps = {}) {
   /**
    * Send-OTP choke point (registered ahead of `/api/auth/*`):
    *   1. Fail-closed Turnstile verification (`x-turnstile-token` header).
-   *   2. Fail-closed on the production host if `RESEND_API_KEY` is missing.
-   *   3. Global UTC daily outbound email cap.
-   *   4. Reject non-`sign-in` OTP types (prevents email enumeration).
-   *   5. Per-email fixed-window throttle (exempted for local e2e IP).
-   *   6. Delegate to Better Auth (which enforces its own per-IP limiter).
-   *   7. Increment counters only when Better Auth returns 200.
+   *   2. Fail-closed on production if `RESEND_API_KEY` is missing.
+   *   3. Reject non-`sign-in` OTP types (prevents email enumeration).
+   *   4. Atomically reserve global UTC daily cap and per-email budget BEFORE
+   *      invoking Better Auth / Resend (eliminating TOCTOU bursts).
+   *   5. Delegate to Better Auth (which enforces its own per-IP limiter).
+   *   6. Refund reserved budget if Better Auth returns non-200 or throws.
+   *
+   * Returns Better Auth's `{ code, message }` shape so `authClient` surfaces
+   * the user-facing message cleanly.
    */
   app.post("/api/auth/email-otp/send-verification-otp", async (c) => {
     const secret = c.env.TURNSTILE_SECRET_KEY;
     if (!secret) {
       return c.json(
-        { error: "Bot check is unavailable. Try again later." },
+        {
+          code: "TURNSTILE_UNAVAILABLE",
+          message: "Bot check is unavailable. Try again later.",
+        },
         503,
       );
     }
@@ -98,34 +139,24 @@ export function createApp(deps: AppDeps = {}) {
     });
     if (!ok) {
       return c.json(
-        { error: "Bot check failed. Reload the page and try again." },
+        {
+          code: "TURNSTILE_FAILED",
+          message: "Bot check failed. Reload the page and try again.",
+        },
         403,
       );
     }
 
-    if (
-      matchesHostPattern(
-        c.req.header("host") ?? new URL(c.req.url).host,
-        PRODUCTION_HOST,
-      ) &&
-      !c.env.RESEND_API_KEY
-    ) {
+    const requestHost = c.req.header("host") ?? new URL(c.req.url).host;
+    if (isProductionEmailUnavailable(requestHost, c.env)) {
       return c.json(
-        { error: "Sign-in email is temporarily unavailable. Try again later." },
+        {
+          code: "EMAIL_UNAVAILABLE",
+          message: "Sign-in email is temporarily unavailable. Try again later.",
+        },
         503,
       );
     }
-
-    const tooManyRequests = (retryAfter: number) =>
-      c.json({ error: "Too many requests. Please try again later." }, 429, {
-        "Retry-After": String(retryAfter),
-      });
-
-    const daily = await peekDailySendCap(
-      c.env.DB,
-      resolveDailyCap(c.env.SEND_OTP_DAILY_CAP, c.env.RESEND_API_KEY),
-    );
-    if (!daily.allowed) return tooManyRequests(daily.retryAfter);
 
     let email = "";
     let type: unknown;
@@ -134,54 +165,140 @@ export function createApp(deps: AppDeps = {}) {
         email?: unknown;
         type?: unknown;
       };
-      if (typeof body.email === "string") {
-        email = body.email.trim().toLowerCase();
+      if (body && typeof body === "object") {
+        if (typeof body.email === "string") {
+          email = body.email.trim().toLowerCase();
+        }
+        type = body.type;
       }
-      type = body.type;
     } catch {
       // Malformed JSON falls through to Better Auth (400).
     }
 
     if (email && type !== "sign-in") {
-      return c.json({ error: "Only sign-in codes can be sent." }, 400);
+      return c.json(
+        {
+          code: "INVALID_OTP_TYPE",
+          message: "Only sign-in codes can be sent.",
+        },
+        400,
+      );
     }
 
-    if (email && !isRateLimitExempt(c.req.raw.headers)) {
-      const budget = await peekOtpSendBudget(c.env.DB, email);
-      if (!budget.allowed) return tooManyRequests(budget.retryAfter);
+    const tooManyRequests = (retryAfter: number) =>
+      c.json(
+        {
+          code: "RATE_LIMITED",
+          message: "Too many requests. Please try again later.",
+        },
+        429,
+        { "Retry-After": String(retryAfter) },
+      );
+
+    const now = Date.now();
+    const dailyCap = resolveDailyCap(
+      c.env.SEND_OTP_DAILY_CAP,
+      c.env.RESEND_API_KEY,
+    );
+    const dailyReserved = Number.isFinite(dailyCap);
+    const daily = await reserveDailySendCap(c.env.DB, dailyCap, now);
+    if (!daily.allowed) return tooManyRequests(daily.retryAfter);
+
+    const shouldReservePerEmail =
+      Boolean(email) && !isRateLimitExempt(c.req.raw.headers);
+    if (shouldReservePerEmail) {
+      const budget = await reserveOtpSendBudget(c.env.DB, email, now);
+      if (!budget.allowed) {
+        if (dailyReserved) {
+          await refundDailySendCap(c.env.DB, now).catch(() => {});
+        }
+        return tooManyRequests(budget.retryAfter);
+      }
     }
 
-    const res = await createAuth(c.env, c.req.raw).handler(c.req.raw);
+    const refundReservations = async () => {
+      if (dailyReserved) {
+        await refundDailySendCap(c.env.DB, now).catch(() => {});
+      }
+      if (shouldReservePerEmail) {
+        await refundOtpSendBudget(c.env.DB, email, now).catch(() => {});
+      }
+    };
 
-    if (res.status === 200) {
-      await recordDailySend(c.env.DB);
-      if (email) await recordOtpSend(c.env.DB, email);
+    let res: Response;
+    try {
+      res = await createAuth(c.env, c.req.raw).handler(c.req.raw);
+    } catch (err) {
+      await refundReservations();
+      throw err;
+    }
+
+    if (res.status !== 200) {
+      await refundReservations();
     }
 
     return res;
   });
 
   /**
-   * Account-deletion request path: metered against the same global daily
-   * outbound email cap as send-OTP before delegating to Better Auth.
+   * Account-deletion request path: enforces the same fail-closed production
+   * email guard and atomic global daily cap as send-OTP before delegating to
+   * Better Auth. The session check comes first so signed-out requests can never
+   * hold daily-cap slots and lock everyone else out of sign-in.
    */
   app.post("/api/auth/delete-user", async (c) => {
-    const daily = await peekDailySendCap(
-      c.env.DB,
-      resolveDailyCap(c.env.SEND_OTP_DAILY_CAP, c.env.RESEND_API_KEY),
+    const requestHost = c.req.header("host") ?? new URL(c.req.url).host;
+    if (isProductionEmailUnavailable(requestHost, c.env)) {
+      return c.json(
+        {
+          code: "EMAIL_UNAVAILABLE",
+          message:
+            "Account deletion email is temporarily unavailable. Try again later.",
+        },
+        503,
+      );
+    }
+
+    const auth = createAuth(c.env, c.req.raw);
+    // Better Auth's own handler below refreshes the session and its cookie.
+    const session = await auth.api.getSession({
+      headers: c.req.raw.headers,
+      query: { disableRefresh: true },
+    });
+    if (!session) {
+      return c.json({ code: "UNAUTHORIZED", message: "Not signed in" }, 401);
+    }
+
+    const now = Date.now();
+    const dailyCap = resolveDailyCap(
+      c.env.SEND_OTP_DAILY_CAP,
+      c.env.RESEND_API_KEY,
     );
+    const dailyReserved = Number.isFinite(dailyCap);
+    const daily = await reserveDailySendCap(c.env.DB, dailyCap, now);
     if (!daily.allowed) {
       return c.json(
-        { error: "Too many requests. Please try again later." },
+        {
+          code: "RATE_LIMITED",
+          message: "Too many requests. Please try again later.",
+        },
         429,
         { "Retry-After": String(daily.retryAfter) },
       );
     }
 
-    const res = await createAuth(c.env, c.req.raw).handler(c.req.raw);
+    let res: Response;
+    try {
+      res = await auth.handler(c.req.raw);
+    } catch (err) {
+      if (dailyReserved) {
+        await refundDailySendCap(c.env.DB, now).catch(() => {});
+      }
+      throw err;
+    }
 
-    if (res.status === 200) {
-      await recordDailySend(c.env.DB);
+    if (res.status !== 200 && dailyReserved) {
+      await refundDailySendCap(c.env.DB, now).catch(() => {});
     }
 
     return res;
@@ -268,4 +385,17 @@ export function createApp(deps: AppDeps = {}) {
   return app;
 }
 
-export default createApp();
+const defaultApp = createApp();
+
+export const scheduled: ExportedHandlerScheduledHandler<WorkerEnv> = async (
+  _event,
+  env,
+  ctx,
+) => {
+  ctx.waitUntil(pruneExpiredAuthRows(env.DB));
+};
+
+export default {
+  fetch: (request, env, ctx) => defaultApp.fetch(request, env, ctx),
+  scheduled,
+} satisfies ExportedHandler<WorkerEnv>;

@@ -103,4 +103,80 @@ describe("send-OTP rate limiting", () => {
       expect(res.status).toBe(200);
     }
   });
+
+  it("blocks concurrent bursts atomically against the global daily cap (no TOCTOU race)", async () => {
+    const app = createApp({ verifyTurnstile: passTurnstile });
+    const capEnv = { SEND_OTP_DAILY_CAP: "2" };
+
+    const responses = await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        sendOtp(
+          app,
+          TEST_EMAILS.workerRateDailyA,
+          `203.0.113.${50 + i}`,
+          capEnv,
+        ),
+      ),
+    );
+    const statuses = responses.map((r) => r.status).sort();
+    expect(statuses).toEqual([200, 200, 429, 429, 429, 429]);
+  });
+
+  it("never lets signed-out account-deletion bursts hold daily-cap slots", async () => {
+    const app = createApp({ verifyTurnstile: passTurnstile });
+    const capEnv = { SEND_OTP_DAILY_CAP: "10" };
+
+    const burst = Array.from({ length: 40 }, () =>
+      app.fetch(
+        new Request(`${BASE}/api/auth/delete-user`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: BASE,
+            "cf-connecting-ip": "203.0.113.80",
+          },
+          body: "{}",
+        }),
+        { ...env, ...capEnv },
+      ),
+    );
+    const signIn = await sendOtp(
+      app,
+      TEST_EMAILS.workerRateDailyA,
+      "203.0.113.81",
+      capEnv,
+    );
+
+    expect(signIn.status).toBe(200);
+    for (const res of await Promise.all(burst)) expect(res.status).toBe(401);
+  });
+
+  it("refunds reserved daily budget when Better Auth rejects a request", async () => {
+    const app = createApp({ verifyTurnstile: passTurnstile });
+    const capEnv = { SEND_OTP_DAILY_CAP: "1" };
+
+    // Malformed body rejected by Better Auth (400) must not consume the daily slot.
+    const badReq = await app.fetch(
+      new Request(`${BASE}/api/auth/email-otp/send-verification-otp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: BASE,
+          "x-turnstile-token": "ok",
+          "cf-connecting-ip": "203.0.113.70",
+        },
+        body: "{not-json",
+      }),
+      { ...env, ...capEnv },
+    );
+    expect(badReq.status).toBe(400);
+
+    const goodReq = await sendOtp(
+      app,
+      TEST_EMAILS.workerRateDailyB,
+      "203.0.113.71",
+      capEnv,
+    );
+    expect(goodReq.status).toBe(200);
+  });
 });

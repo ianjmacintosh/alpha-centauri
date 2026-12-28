@@ -101,11 +101,11 @@ Read [`CLOUDFLARE.md`](./CLOUDFLARE.md) and execute its sequence using the Cloud
 2. Run `npm install`. If `npm audit` reports fixable vulnerabilities, run `npm update` and include the updated `package-lock.json`.
 3. Create `.dev.vars` locally (`cp .dev.vars.example .dev.vars`) for local E2E testing (never commit `.dev.vars`).
 4. Replace all template placeholders across the codebase:
-   - `text-alpha-centauri` → `<app-slug>` in `package.json`, `wrangler.jsonc`, `index.html`, `src/worker/email/sender.ts` (`APP_NAME` → display title), `src/routes/_withFooter.tsx`, `src/routes/_withFooter/index.tsx`, `src/routes/_appShell.tsx`, `test/fixtures/spa/index.html`, `scripts/with-test-lock.sh`, `scripts/e2e-server.sh`, `scripts/setup-d1.sh`, `scripts/verify-deployment.sh`, `scripts/lib/resolve-deployed-url.sh`.
-   - `text-alpha-centauri.example.com` → `<custom-domain>` in `src/worker/trusted-origins.ts`, `src/worker/email/sender.ts` (`EMAIL_FROM`), and `scripts/lib/resolve-deployed-url.sh`.
+   - `APP_NAME` and `PRODUCTION_DOMAIN` in `src/shared/app-config.ts` (shared across routes, email templates, `trusted-origins.ts`, and deploy scripts).
+   - `text-alpha-centauri` → `<app-slug>` in `package.json`, `wrangler.jsonc`, `index.html`, `src/worker/trusted-origins.ts` (`STAGING_HOSTS`), and `test/fixtures/spa/index.html`.
    - `<account-subdomain>` → the Cloudflare `workers.dev` account subdomain in `src/worker/trusted-origins.ts` and `scripts/lib/resolve-deployed-url.sh`.
    - Placeholder D1 UUIDs (`00000000-0000-0000-0000-000000000001..3`) → the real D1 UUIDs from Step 4 in `wrangler.jsonc`.
-   - If the user provided a production Turnstile site key (`0x4...`), set `TURNSTILE_SITE_KEY_BY_ENV.production` in `vite.config.ts`.
+   - If the user provided a production Turnstile site key (`0x4...`), set `TURNSTILE_SITE_KEY_BY_ENV.production` in `vite.config.ts` (otherwise set `ALLOW_TEST_TURNSTILE_KEY=1` temporarily on the initial pre-Turnstile deploy).
    - Verify with a repo-wide search that no `text-alpha-centauri` or `<account-subdomain>` placeholders remain outside `README.md` and `.agents/skills/launch-project/`.
 5. Update `index.html` `<title>`, `description`, OpenGraph/Twitter tags, and optional Simple Analytics script.
 6. Run formatting, static analysis, build, unit/Worker tests, and local E2E tests until all pass:

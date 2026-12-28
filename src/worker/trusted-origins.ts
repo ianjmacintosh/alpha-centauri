@@ -1,3 +1,5 @@
+import { PRODUCTION_DOMAIN } from "../shared/app-config";
+
 /**
  * Every host this Worker recognises, grouped by the environment it belongs to.
  * `TRUSTED_ORIGINS` (Better Auth callback / CSRF) and `ALLOWED_HOSTS` (dynamic
@@ -5,15 +7,15 @@
  * build's own* `CLOUDFLARE_ENV`, so one environment's build never carries
  * another's hosts.
  *
- * Update PRODUCTION_HOSTS and STAGING_HOSTS when launching a new project
- * (see docs/deployment.md and /launch-project).
+ * Update PRODUCTION_DOMAIN in src/shared/app-config.ts and STAGING_HOSTS below
+ * when launching a new project (see docs/deployment.md and /launch-project).
  */
 
 /**
  * Production. The canonical custom domain is the only intended entry point;
  * the production Worker's `workers.dev` subdomain is disabled in wrangler.jsonc.
  */
-export const PRODUCTION_HOSTS = ["text-alpha-centauri.example.com"] as const;
+export const PRODUCTION_HOSTS = [PRODUCTION_DOMAIN] as const;
 
 /**
  * Staging. The long-lived staging host plus the per-commit preview wildcard,
@@ -28,16 +30,26 @@ export const STAGING_HOSTS = [
 /** The canonical production host, for exact-match guards (case-insensitive). */
 export const PRODUCTION_HOST: string = PRODUCTION_HOSTS[0];
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1"]);
+
+function isLoopbackHost(host: string): boolean {
+  return LOOPBACK_HOSTS.has(host.replace(/:\d+$/, "").toLowerCase());
+}
+
 /**
  * Whether `hostname` matches `pattern`, case-insensitively (RFC 9110) and
- * wildcard-aware (`*` matches any run of characters). Always pass a fixed,
- * trusted string as `pattern`, never untrusted request input.
+ * wildcard-aware:
+ *  - `:*` at the end matches a numeric port (`:\d+`)
+ *  - any other `*` matches a single DNS label segment (`[^.:/]+`), never
+ *    crossing dots or port colons.
+ *
+ * Always pass a fixed, trusted string as `pattern`, never untrusted request input.
  */
 export function matchesHostPattern(hostname: string, pattern: string): boolean {
-  const regexSource = pattern
-    .split("*")
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join(".*");
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+  const regexSource = escaped
+    .replace(/:\*$/, ":\\d+")
+    .replaceAll("*", "[^.:/]+");
   return new RegExp(`^${regexSource}$`, "i").test(hostname);
 }
 
@@ -54,9 +66,10 @@ export function hostnameInList(
  * state-changing, session-cookie-bearing request to this Host. Used by the
  * `/api/*` CSRF middleware in `src/worker/index.ts`.
  *
- * Trusted iff the origin's host either literally equals `requestHost`
- * (case-insensitively) or matches `trustedOrigins` (wildcard-aware). Missing
- * or malformed `Origin` headers are refused.
+ * Enforces URL scheme as well as host: non-loopback origins must use `https:`.
+ * Trusted iff the origin's scheme is valid and its host either literally equals
+ * `requestHost` (case-insensitively) or matches `trustedOrigins` with the same
+ * scheme. Missing or malformed `Origin` headers are refused.
  */
 export function isTrustedRequestOrigin(
   originHeader: string | null,
@@ -65,19 +78,32 @@ export function isTrustedRequestOrigin(
 ): boolean {
   if (!originHeader) return false;
 
-  let originHost: string;
+  let originUrl: URL;
   try {
-    originHost = new URL(originHeader).host;
+    originUrl = new URL(originHeader);
   } catch {
     return false;
   }
 
-  if (originHost.toLowerCase() === requestHost.toLowerCase()) return true;
+  const loopback = isLoopbackHost(originUrl.host);
+  if (
+    originUrl.protocol !== "https:" &&
+    !(loopback && originUrl.protocol === "http:")
+  ) {
+    return false;
+  }
 
-  const trustedHosts = trustedOrigins.map((origin) =>
-    origin.replace(/^https?:\/\//, ""),
-  );
-  return hostnameInList(originHost, trustedHosts);
+  if (originUrl.host.toLowerCase() === requestHost.toLowerCase()) return true;
+
+  return trustedOrigins.some((trusted) => {
+    const match = /^(https?):\/\/(.+)$/i.exec(trusted);
+    if (!match) return false;
+    const [, scheme, hostPattern] = match;
+    return (
+      originUrl.protocol.toLowerCase() === `${scheme.toLowerCase()}:` &&
+      matchesHostPattern(originUrl.host, hostPattern)
+    );
+  });
 }
 
 /**

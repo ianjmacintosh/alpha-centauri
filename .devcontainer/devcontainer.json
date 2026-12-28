@@ -28,10 +28,8 @@
   "forwardPorts": [5173],
   "postCreateCommand": "bash .devcontainer/post-create.sh",
   // PLAYWRIGHT_BROWSERS_PATH avoids re-downloading Playwright and its dependencies on every rebuild
-  // MINIFLARE_CHROME_EXECUTABLE points Miniflare to a compatible Chromium build (arm64, not x86)
   "remoteEnv": {
-    "PLAYWRIGHT_BROWSERS_PATH": "/workspaces/.ms-playwright-cache",
-    "MINIFLARE_CHROME_EXECUTABLE": "/workspaces/.ms-playwright-cache/chromium-1208/chrome-linux/chrome"
+    "PLAYWRIGHT_BROWSERS_PATH": "/workspaces/.ms-playwright-cache"
   },
   "customizations": {
     "vscode": {

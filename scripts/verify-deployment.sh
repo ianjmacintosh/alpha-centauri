@@ -40,14 +40,32 @@ if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
   exit 2
 fi
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+read_wrangler_env() {
+  node -e '
+    const fs = require("node:fs");
+    const raw = fs.readFileSync(process.argv[1], "utf8")
+      .replace(/^\s*\/\/.*$/gm, "")
+      .replace(/,(\s*[}\]])/g, "$1");
+    const env = JSON.parse(raw).env[process.argv[2]];
+    console.log(env.name);
+    console.log(env.d1_databases[0].database_name);
+  ' "${REPO_ROOT}/wrangler.jsonc" "$1"
+}
+
+mapfile -t WRANGLER_ENV_INFO < <(read_wrangler_env "$ENVIRONMENT")
+WORKER="${WRANGLER_ENV_INFO[0]:-}"
+DB="${WRANGLER_ENV_INFO[1]:-}"
+if [[ -z "$WORKER" || -z "$DB" ]]; then
+  echo "Could not read worker/DB names for '$ENVIRONMENT' from wrangler.jsonc." >&2
+  exit 2
+fi
+
 if [[ "$ENVIRONMENT" == "staging" ]]; then
-  WORKER="text-alpha-centauri-staging"
-  DB="text-alpha-centauri-stage"
   EXPECT_WORKERS_DEV="true"
   EXPECT_PREVIEWS="true"
 else
-  WORKER="text-alpha-centauri"
-  DB="text-alpha-centauri-prod"
   EXPECT_WORKERS_DEV="false"
   EXPECT_PREVIEWS="false"
 fi
@@ -70,10 +88,18 @@ record() {
 echo "Verifying ${ENVIRONMENT} (${WORKER})..."
 echo
 
-ACCOUNT_ID=$(npx wrangler whoami 2>&1 | grep -oE '[0-9a-f]{32}' | head -n1 || true)
+ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:-}"
 if [[ -z "$ACCOUNT_ID" ]]; then
-  echo "Could not determine account id from 'wrangler whoami' — check CLOUDFLARE_API_TOKEN." >&2
-  exit 2
+  mapfile -t FOUND_ACCOUNTS < <(npx wrangler whoami 2>&1 | grep -oE '[0-9a-f]{32}' | sort -u || true)
+  if (( ${#FOUND_ACCOUNTS[@]} == 1 )); then
+    ACCOUNT_ID="${FOUND_ACCOUNTS[0]}"
+  elif (( ${#FOUND_ACCOUNTS[@]} > 1 )); then
+    echo "Multiple Cloudflare accounts found (${FOUND_ACCOUNTS[*]}). Set CLOUDFLARE_ACCOUNT_ID to choose one." >&2
+    exit 2
+  else
+    echo "Could not determine account id from 'wrangler whoami' — check CLOUDFLARE_API_TOKEN." >&2
+    exit 2
+  fi
 fi
 
 LATEST_VERSION_JSON=$(npx wrangler versions list --name "$WORKER" --json 2>/dev/null || true)
@@ -93,6 +119,7 @@ else
   EXPECTED_DB_ID=$(npx wrangler d1 info "$DB" --json 2>/dev/null | jq -r '.uuid // empty')
   ACTUAL_DB_ID=$(jq -r '.resources.bindings[]? | select(.type=="d1") | .database_id // empty' <<<"$BINDINGS_JSON")
   HAS_SECRET=$(jq -r 'any(.resources.bindings[]?; .name=="BETTER_AUTH_SECRET" and .type=="secret_text")' <<<"$BINDINGS_JSON")
+  HAS_TURNSTILE_SECRET=$(jq -r 'any(.resources.bindings[]?; .name=="TURNSTILE_SECRET_KEY" and (.type=="secret_text" or .type=="plain_text"))' <<<"$BINDINGS_JSON")
   HAS_RESEND_KEY=$(jq -r 'any(.resources.bindings[]?; .name=="RESEND_API_KEY" and .type=="secret_text")' <<<"$BINDINGS_JSON")
   TEST_LOGIN_VALUE=$(jq -r '.resources.bindings[]? | select(.name=="TEST_LOGIN_ENABLED") | .text // empty' <<<"$BINDINGS_JSON")
 
@@ -102,14 +129,16 @@ else
     record fail "Version bindings" "D1 binding points at $ACTUAL_DB_ID, expected $DB ($EXPECTED_DB_ID)"
   elif [[ "$HAS_SECRET" != "true" ]]; then
     record fail "Version bindings" "BETTER_AUTH_SECRET missing from latest version's bindings"
+  elif [[ "$HAS_TURNSTILE_SECRET" != "true" ]]; then
+    record fail "Version bindings" "TURNSTILE_SECRET_KEY missing from latest version's bindings"
   elif [[ "$ENVIRONMENT" == "production" && "$HAS_RESEND_KEY" != "true" ]]; then
-    record fail "Version bindings" "RESEND_API_KEY missing from production bindings — sign-in email fails closed with 503 without it"
+    record fail "Version bindings" "RESEND_API_KEY missing from production bindings — outbound auth email fails closed with 503 without it"
   elif [[ "$ENVIRONMENT" == "production" && "$TEST_LOGIN_VALUE" == "true" ]]; then
     record fail "Version bindings" "TEST_LOGIN_ENABLED is \"true\" on production — must never be set on production"
   elif [[ "$ENVIRONMENT" == "staging" && "$TEST_LOGIN_VALUE" != "true" ]]; then
     record fail "Version bindings" "TEST_LOGIN_ENABLED is not \"true\" on staging (got: ${TEST_LOGIN_VALUE:-<absent>})"
   else
-    record pass "Version bindings" "DB ($DB), BETTER_AUTH_SECRET, and env flags look right on version $LATEST_VERSION_ID"
+    record pass "Version bindings" "DB ($DB), BETTER_AUTH_SECRET, TURNSTILE_SECRET_KEY, and env flags look right on version $LATEST_VERSION_ID"
   fi
 fi
 
@@ -138,18 +167,32 @@ fi
 
 # ── 4. Secrets ───────────────────────────────────────────────────────────────
 SECRETS_JSON=$(npx wrangler secret list --name "$WORKER" 2>/dev/null || echo '[]')
-HAS_AUTH_SECRET=$(jq -r 'any(.[]?; .name=="BETTER_AUTH_SECRET")' <<<"$SECRETS_JSON")
-if [[ "$HAS_AUTH_SECRET" == "true" ]]; then
-  record pass "Secrets" "BETTER_AUTH_SECRET is set on $WORKER"
+MISSING_SECRETS=()
+if [[ "$(jq -r 'any(.[]?; .name=="BETTER_AUTH_SECRET")' <<<"$SECRETS_JSON")" != "true" ]]; then
+  MISSING_SECRETS+=("BETTER_AUTH_SECRET")
+fi
+if [[ "$ENVIRONMENT" == "production" ]]; then
+  if [[ "$(jq -r 'any(.[]?; .name=="TURNSTILE_SECRET_KEY")' <<<"$SECRETS_JSON")" != "true" ]]; then
+    MISSING_SECRETS+=("TURNSTILE_SECRET_KEY")
+  fi
+  if [[ "$(jq -r 'any(.[]?; .name=="RESEND_API_KEY")' <<<"$SECRETS_JSON")" != "true" ]]; then
+    MISSING_SECRETS+=("RESEND_API_KEY")
+  fi
+fi
+
+if (( ${#MISSING_SECRETS[@]} == 0 )); then
+  record pass "Secrets" "all required secrets are set on $WORKER"
 else
-  record fail "Secrets" "BETTER_AUTH_SECRET is NOT set on $WORKER"
+  record fail "Secrets" "missing on $WORKER: ${MISSING_SECRETS[*]}"
 fi
 
 # ── 5. Live smoke test ──────────────────────────────────────────────────────
 DUMMY_TOKEN="XXXX.DUMMY.TOKEN.XXXX"
-ROOT_STATUS=$(curl -s -o /dev/null -w '%{http_code}' "$BASE_URL/" || echo 000)
+ROOT_HTML=$(curl -sS -w '\n%{http_code}' "$BASE_URL/" 2>/dev/null || printf '\n000')
+ROOT_STATUS=$(tail -n1 <<<"$ROOT_HTML")
 OTP_STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE_URL/api/auth/email-otp/send-verification-otp" \
   -H "Content-Type: application/json" \
+  -H "Origin: ${BASE_URL}" \
   -H "x-turnstile-token: ${DUMMY_TOKEN}" \
   -d "{\"email\":\"${TEST_EMAIL}\",\"type\":\"sign-in\"}" || echo 000)
 
@@ -177,20 +220,14 @@ else
   record fail "Live smoke test" "send-verification-otp -> $OTP_STATUS (expected $OTP_OK for $ENVIRONMENT)"
 fi
 
-# ── 6. Turnstile site key in the client bundle ──────────────────────────────
-BUNDLE_KEY=""
-INDEX_JS=$(curl -s "$BASE_URL/" | grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' | head -n1)
-if [[ -n "$INDEX_JS" ]]; then
-  LOGIN_JS=$(curl -s "${BASE_URL}${INDEX_JS}" | grep -oE 'login-[A-Za-z0-9_-]+\.js' | head -n1)
-  if [[ -n "$LOGIN_JS" ]]; then
-    BUNDLE_KEY=$(curl -s "${BASE_URL}/assets/${LOGIN_JS}" \
-      | grep -oE '"(0x4[A-Za-z0-9_-]{15,}|[123]x0{10,}[A-Za-z0-9]{2})"' | head -n1)
-  fi
-fi
-if [[ -z "$BUNDLE_KEY" ]]; then
-  record fail "Turnstile site key" "no VITE_TURNSTILE_SITE_KEY baked into the login bundle"
+# ── 6. Turnstile site key in rendered HTML ──────────────────────────────────
+SITE_KEY=$(sed -n 's/.*<meta name="turnstile-site-key" content="\([^"]*\)".*/\1/p' <<<"$ROOT_HTML" | head -n1)
+if [[ -z "$SITE_KEY" ]]; then
+  record fail "Turnstile site key" "no <meta name=\"turnstile-site-key\"> tag found in GET $BASE_URL/"
+elif [[ "$ENVIRONMENT" == "production" && "$SITE_KEY" =~ ^[123]x0{10,}[A-Za-z0-9]{2}$ ]]; then
+  record fail "Turnstile site key" "production is serving Cloudflare's TEST site key (${SITE_KEY}) — replace TURNSTILE_SITE_KEY_BY_ENV.production in vite.config.ts"
 else
-  record pass "Turnstile site key" "login bundle carries site key ${BUNDLE_KEY}"
+  record pass "Turnstile site key" "page carries site key ${SITE_KEY}"
 fi
 
 # ── Report ───────────────────────────────────────────────────────────────────

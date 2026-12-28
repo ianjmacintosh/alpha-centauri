@@ -1,18 +1,13 @@
+import type { BrowserSession } from "../shared/types";
+
+export type { BrowserSession };
+
 /**
  * Active browser sessions for the signed-in user: list unexpired sessions and
  * remotely revoke any session other than the current one.
  */
 
 const toIso = (value: string | number) => new Date(value).toISOString();
-
-export interface BrowserSession {
-  id: string;
-  /** Human-readable browser/OS label, e.g. "Chrome on macOS". */
-  device: string;
-  current: boolean;
-  signedInAt: string;
-  lastActiveAt: string;
-}
 
 /** The user's unexpired sessions, most recently active first. */
 export async function listSessions(
@@ -23,9 +18,11 @@ export async function listSessions(
 ): Promise<BrowserSession[]> {
   const { results } = await db
     .prepare(
-      'SELECT "id", "userAgent", "createdAt", "updatedAt", "expiresAt" FROM "session" WHERE "userId" = ?',
+      'SELECT "id", "userAgent", "createdAt", "updatedAt", "expiresAt" ' +
+        'FROM "session" WHERE "userId" = ?1 AND "expiresAt" > ?2 ' +
+        'ORDER BY "updatedAt" DESC',
     )
-    .bind(userId)
+    .bind(userId, now.toISOString())
     .all<{
       id: string;
       userAgent: string | null;
@@ -34,16 +31,13 @@ export async function listSessions(
       expiresAt: string | number;
     }>();
 
-  return results
-    .filter((r) => new Date(r.expiresAt) > now)
-    .map((r) => ({
-      id: r.id,
-      device: describeUserAgent(r.userAgent),
-      current: r.id === currentSessionId,
-      signedInAt: toIso(r.createdAt),
-      lastActiveAt: toIso(r.updatedAt),
-    }))
-    .sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt));
+  return results.map((r) => ({
+    id: r.id,
+    device: describeUserAgent(r.userAgent),
+    current: r.id === currentSessionId,
+    signedInAt: toIso(r.createdAt),
+    lastActiveAt: toIso(r.updatedAt),
+  }));
 }
 
 /** Revoke one of the user's sessions. Returns `false` if none matched. */

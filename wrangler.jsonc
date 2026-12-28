@@ -4,19 +4,35 @@
   "compatibility_date": "2026-02-05",
   // nodejs_compat: Better Auth uses AsyncLocalStorage.
   "compatibility_flags": ["nodejs_compat"],
-  // Workers Logs. Off by default; staging enables it below. wrangler.jsonc is
-  // the source of truth — a dashboard toggle is reverted on the next deploy.
-  "observability": { "enabled": false },
-  // Gateway Worker: owns /api/*, forwards everything else to env.ASSETS unchanged.
+  // Workers Logs enabled across deployed environments. wrangler.jsonc is the
+  // source of truth — dashboard toggles are reverted on the next deploy.
+  // Invocation logs and traces stay off: they can record request URLs, and the
+  // account-deletion link carries a one-time token in its query string.
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false,
+    },
+    "traces": {
+      "enabled": false,
+    },
+  },
+  // Daily cron trigger to prune expired sessions, verifications, and throttles.
+  "triggers": {
+    "crons": ["0 3 * * *"],
+  },
+  // Gateway Worker: owns /api/*; static SPA assets are served directly at the
+  // edge (with security headers from public/_headers) without invoking the Worker.
   "main": "./src/worker/index.ts",
   "assets": {
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    // true, not ["/api/*"], so all routing lives in the Worker and stays testable.
-    "run_worker_first": true,
+    "run_worker_first": ["/api/*"],
   },
-  // main/assets/compatibility_flags/observability inherit into every env below;
-  // vars and bindings do not.
+  // main/assets/compatibility_flags/observability/triggers inherit into every
+  // env below; vars and bindings do not.
 
   // Email delivery: the `RESEND_API_KEY` secret's presence, not a var here,
   // decides the sender — production and staging can set one via
@@ -52,13 +68,6 @@
       // docs/deployment.md).
       "workers_dev": true,
       "preview_urls": true,
-      // Workers Logs on: staging is the observable environment (its long-lived
-      // host runs at 100% traffic, so `wrangler tail` and the dashboard work —
-      // preview URLs can't be tailed).
-      "observability": {
-        "enabled": true,
-        "head_sampling_rate": 1,
-      },
       "vars": {
         // Cloudflare's always-pass Turnstile test secret. Not a real secret,
         // and staging can't use a custom-domain widget on workers.dev, so it

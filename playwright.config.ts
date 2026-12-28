@@ -18,16 +18,15 @@ const LOCAL_E2E_URL = "http://localhost:5174";
 export default defineConfig({
   testDir: "./e2e",
   testIgnore: DEPLOYED_TARGET
-    ? ["**/login.spec.ts", "**/example.spec.ts"]
+    ? ["**/login.spec.ts"]
     : "**/deployment-smoke.spec.ts",
-  /* Run tests in files in parallel */
-  fullyParallel: true,
   /* Fail the build on CI if you accidentally left test.only in the source code. */
   forbidOnly: !!process.env.CI,
   /* Retry on CI only */
   retries: process.env.CI ? 2 : 0,
   /* One worker everywhere, not just on CI. Parallel workers signing in at once
    * can overload the local dev server and cause flaky timeouts. */
+  fullyParallel: false,
   workers: 1,
   /* Reporter to use. See https://playwright.dev/docs/test-reporters */
   reporter: "html",

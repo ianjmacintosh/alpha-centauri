@@ -6,11 +6,10 @@ jobs:
     name: Test with Playwright
     timeout-minutes: 60
     runs-on: ubuntu-latest
-    # Keep this tag aligned with @playwright/test in package-lock.json so the
+    # Kept aligned with exact-pinned @playwright/test in package.json so the
     # pre-installed Chromium binary matches.
     container: mcr.microsoft.com/playwright:v1.62.1-noble
     env:
-      BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
       VITE_TURNSTILE_SITE_KEY: "1x00000000000000000000AA"
     steps:
       - uses: actions/checkout@v4
@@ -20,21 +19,11 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      - name: Point miniflare at Playwright's Chromium
-        run: |
-          CHROME=$(find /ms-playwright -path '*/chrome-linux*/chrome' -type f | head -n 1)
-          if [ -n "$CHROME" ]; then
-            echo "MINIFLARE_CHROME_EXECUTABLE=$CHROME" >> "$GITHUB_ENV"
-          else
-            echo "Pre-installed Chromium not found; miniflare will use Chrome-for-Testing (cached if available)"
-          fi
       - name: Write .dev.vars for local Worker
         run: |
-          # The Cloudflare Vite plugin reads .dev.vars (gitignored). A missing
-          # BETTER_AUTH_SECRET repo secret falls back to a throwaway value for
-          # ephemeral mock-email E2E runs.
+          # Ephemeral per-run secret for the local Miniflare Worker.
           printf 'BETTER_AUTH_SECRET=%s\nTURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA\n' \
-            "${BETTER_AUTH_SECRET:-$(openssl rand -base64 32)}" > .dev.vars
+            "$(openssl rand -base64 32)" > .dev.vars
       - name: Run Playwright tests
         run: npm run test:e2e
       - uses: actions/upload-artifact@v4

@@ -38,7 +38,65 @@ test.describe("authentication and account lifecycle", () => {
     await page.getByRole("button", { name: "Log out" }).click();
 
     await expect(page).toHaveURL(/\/$/);
-    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Sign in", exact: true }),
+    ).toBeVisible();
+  });
+
+  test("offers a retry when the Turnstile script cannot load", async ({
+    page,
+  }) => {
+    const script = "https://challenges.cloudflare.com/**";
+    await page.route(script, (route) => route.abort());
+    await page.goto("/login");
+
+    const retry = page.getByRole("button", { name: "Retry bot check" });
+    await expect(retry).toBeVisible();
+
+    await page.unroute(script);
+    // Stub the script so recovery doesn't depend on Cloudflare being reachable.
+    await page.route(script, (route) =>
+      route.fulfill({
+        contentType: "text/javascript",
+        body: `window.turnstile = {
+          render: (_el, o) => { o.callback("stub-token"); return "w"; },
+          reset() {}, remove() {},
+        };
+        window.onloadTurnstileCallback?.();`,
+      }),
+    );
+    await retry.click();
+    await expect(page.getByRole("button", { name: "Send Code" })).toBeEnabled();
+  });
+
+  test("shows a retry instead of the login form when the session check fails", async ({
+    page,
+  }) => {
+    const respond = (status: number) =>
+      page.route("**/api/me", (route) =>
+        route.fulfill({
+          status,
+          json: status === 200 ? { email: TEST_EMAILS.e2eLogin } : {},
+        }),
+      );
+    await page.route("**/api/sessions", (route) =>
+      route.fulfill({ json: { sessions: [] } }),
+    );
+    await respond(200);
+    await page.goto("/app");
+    await expect(page.getByRole("heading", { name: "Welcome" })).toBeVisible();
+
+    await page.unroute("**/api/me");
+    await page.route("**/api/me", (route) => route.abort());
+    await page.getByRole("link", { name: "Settings" }).click();
+    const retry = page.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    await expect(page).toHaveURL(/\/app\/settings$/);
+
+    await page.unroute("**/api/me");
+    await respond(200);
+    await retry.click();
+    await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
   });
 
   test("lists active sessions and deletes account via emailed confirmation link", async ({

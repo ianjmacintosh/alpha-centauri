@@ -1,9 +1,10 @@
 import { env } from "cloudflare:workers";
 import { http, HttpResponse } from "msw";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TEST_EMAILS } from "../../test/emails";
 import { network } from "../../test/msw-network";
+import { pruneExpiredAuthRows } from "./cleanup";
 import { getMockSender } from "./email/sender";
 import { createApp } from "./index";
 import { E2E_RATE_LIMIT_EXEMPT_IP } from "./rate-limit-exemption";
@@ -66,7 +67,7 @@ describe("Worker gateway, auth, Turnstile, email, and sessions", () => {
     getMockSender().clear();
   });
 
-  it("forwards non-API routes to ASSETS and returns 404 for unknown /api/* paths", async () => {
+  it("forwards non-API routes to ASSETS, adds security headers, and returns 404 for unknown /api/* paths", async () => {
     const app = createApp({ verifyTurnstile: passTurnstile });
 
     const spa = await app.fetch(new Request(`${BASE}/some/client/route`), env);
@@ -75,6 +76,11 @@ describe("Worker gateway, auth, Turnstile, email, and sessions", () => {
 
     const api = await app.fetch(new Request(`${BASE}/api/does-not-exist`), env);
     expect(api.status).toBe(404);
+    expect(api.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(api.headers.get("x-frame-options")).toBe("DENY");
+    expect(api.headers.get("referrer-policy")).toBe(
+      "strict-origin-when-cross-origin",
+    );
   });
 
   it("rejects mutating /api/* requests with a missing or untrusted Origin", async () => {
@@ -94,11 +100,24 @@ describe("Worker gateway, auth, Turnstile, email, and sessions", () => {
       env,
     );
     expect(badOrigin.status).toBe(403);
+
+    const httpDowngrade = await app.fetch(
+      new Request(`${BASE}/api/sessions/abc`, {
+        method: "DELETE",
+        headers: { origin: "http://app.test" },
+      }),
+      env,
+    );
+    expect(httpDowngrade.status).toBe(403);
   });
 
-  it("enforces Turnstile fail-closed and blocks mock email on production host", async () => {
+  it("enforces Turnstile fail-closed, Better Auth error payloads, and blocks mock email on production for both OTP and account deletion", async () => {
     const appPass = createApp({ verifyTurnstile: passTurnstile });
     const appFail = createApp({ verifyTurnstile: failTurnstile });
+    const appProd = createApp({
+      verifyTurnstile: passTurnstile,
+      isProductionEnvironment: true,
+    });
 
     const noSecret = await appPass.fetch(
       new Request(`${BASE}/api/auth/email-otp/send-verification-otp`, {
@@ -112,6 +131,10 @@ describe("Worker gateway, auth, Turnstile, email, and sessions", () => {
       { ...env, TURNSTILE_SECRET_KEY: "" },
     );
     expect(noSecret.status).toBe(503);
+    expect(await noSecret.json()).toMatchObject({
+      code: "TURNSTILE_UNAVAILABLE",
+      message: expect.stringContaining("Bot check is unavailable"),
+    });
 
     const badToken = await appFail.fetch(
       new Request(`${BASE}/api/auth/email-otp/send-verification-otp`, {
@@ -125,6 +148,10 @@ describe("Worker gateway, auth, Turnstile, email, and sessions", () => {
       env,
     );
     expect(badToken.status).toBe(403);
+    expect(await badToken.json()).toMatchObject({
+      code: "TURNSTILE_FAILED",
+      message: expect.stringContaining("Bot check failed"),
+    });
 
     const prodNoResend = await appPass.fetch(
       new Request(
@@ -145,6 +172,20 @@ describe("Worker gateway, auth, Turnstile, email, and sessions", () => {
       { ...env, RESEND_API_KEY: undefined },
     );
     expect(prodNoResend.status).toBe(503);
+
+    const prodDeleteNoResend = await appProd.fetch(
+      new Request(`${BASE}/api/auth/delete-user`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: BASE },
+        body: JSON.stringify({ callbackURL: "/" }),
+      }),
+      { ...env, RESEND_API_KEY: undefined },
+    );
+    expect(prodDeleteNoResend.status).toBe(503);
+    expect(await prodDeleteNoResend.json()).toMatchObject({
+      code: "EMAIL_UNAVAILABLE",
+      message: expect.stringContaining("temporarily unavailable"),
+    });
   });
 
   it("sends via Resend when RESEND_API_KEY is set", async () => {
@@ -179,7 +220,7 @@ describe("Worker gateway, auth, Turnstile, email, and sessions", () => {
     expect(sentPayloads[0].to).toBe(TEST_EMAILS.workerResendMsw);
   });
 
-  it("completes OTP sign-in, session management, sign-out, and account deletion", async () => {
+  it("completes OTP sign-in, immediate remote session revocation, and immediate account deletion", async () => {
     const app = createApp({ verifyTurnstile: passTurnstile });
 
     // Signed out => /api/me is 401.
@@ -227,7 +268,7 @@ describe("Worker gateway, auth, Turnstile, email, and sessions", () => {
     );
     expect(selfRevoke.status).toBe(400);
 
-    // Can revoke the other browser's session.
+    // Can revoke the other browser's session and it is rejected IMMEDIATELY.
     const revokeOther = await app.fetch(
       new Request(`${BASE}/api/sessions/${other.id}`, {
         method: "DELETE",
@@ -237,7 +278,13 @@ describe("Worker gateway, auth, Turnstile, email, and sessions", () => {
     );
     expect(revokeOther.status).toBe(204);
 
-    // Account deletion sends an email link and deletes on callback.
+    const revokedAccess = await app.fetch(
+      new Request(`${BASE}/api/me`, { headers: { cookie: cookieA } }),
+      env,
+    );
+    expect(revokedAccess.status).toBe(401);
+
+    // Account deletion sends an email link and immediately invalidates all sessions.
     const delCookie = await signInAs(app, TEST_EMAILS.workerDelete);
     const delReq = await app.fetch(
       new Request(`${BASE}/api/auth/delete-user`, {
@@ -272,20 +319,12 @@ describe("Worker gateway, auth, Turnstile, email, and sessions", () => {
       cbRes.headers.getSetCookie().some((c) => c.includes("Max-Age=0")),
     ).toBe(true);
 
-    // Strip the cached `session_data` cookie (which a browser clears via the
-    // Set-Cookie above) so `/api/me` hits D1 and proves the session is gone.
-    const tokenOnlyCookie = delCookie
-      .split("; ")
-      .filter((part) => !part.includes("session_data"))
-      .join("; ");
+    // Passing the original unmodified cookie still returns 401 immediately.
     const afterDelete = await app.fetch(
-      new Request(`${BASE}/api/me`, { headers: { cookie: tokenOnlyCookie } }),
+      new Request(`${BASE}/api/me`, { headers: { cookie: delCookie } }),
       env,
     );
     expect(afterDelete.status).toBe(401);
-
-    // Unused variable check guard for cookieA (confirmed revoked above).
-    expect(cookieA).toContain("better-auth");
   });
 
   it("supports the +e2e-test@ fixed 000000 code only when TEST_LOGIN_ENABLED=true", async () => {
@@ -323,7 +362,7 @@ describe("Worker gateway, auth, Turnstile, email, and sessions", () => {
     expect(verifyRes.status).toBe(200);
   });
 
-  it("blocks email-probing endpoints and rejects non-sign-in OTP types", async () => {
+  it("blocks email-probing endpoints and returns identical responses for known and unknown emails", async () => {
     const app = createApp({ verifyTurnstile: passTurnstile });
 
     const resetRes = await app.fetch(
@@ -379,5 +418,73 @@ describe("Worker gateway, auth, Turnstile, email, and sessions", () => {
       env,
     );
     expect(wrongCodeKnown.status).toBe(wrongCodeUnknown.status);
+    expect(await wrongCodeKnown.text()).toBe(await wrongCodeUnknown.text());
+  });
+
+  it("logs stack frames but not the message for unhandled errors", async () => {
+    const app = createApp({ verifyTurnstile: passTurnstile });
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await app.fetch(new Request(`${BASE}/api/me`), {
+        ...env,
+        BETTER_AUTH_SECRET: "",
+      });
+      expect(res.status).toBe(500);
+      const logged = String(spy.mock.calls[0][0]);
+      const entry = JSON.parse(logged) as { stack: string[] };
+      expect(entry.stack[0]).toContain("createAuth");
+      expect(logged).not.toContain("is not set");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("prunes expired auth and throttle rows via scheduled cleanup while keeping active rows", async () => {
+    const now = Date.UTC(2026, 5, 10, 3, 0, 0);
+    const pastIso = new Date(now - 60_000).toISOString();
+    const futureIso = new Date(now + 60_000).toISOString();
+
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM "verification"'),
+      env.DB.prepare('DELETE FROM "otpSendThrottle"'),
+      env.DB.prepare('DELETE FROM "otpSendDaily"'),
+      env.DB.prepare(
+        'INSERT INTO "verification" ("id", "identifier", "value", "expiresAt", "createdAt", "updatedAt") VALUES (?1, ?2, ?3, ?4, ?4, ?4)',
+      ).bind("v-expired", "a", "1", pastIso),
+      env.DB.prepare(
+        'INSERT INTO "verification" ("id", "identifier", "value", "expiresAt", "createdAt", "updatedAt") VALUES (?1, ?2, ?3, ?4, ?4, ?4)',
+      ).bind("v-active", "b", "2", futureIso),
+      env.DB.prepare(
+        'INSERT INTO "otpSendThrottle" ("email", "count", "windowStart") VALUES (?1, 3, ?2)',
+      ).bind(TEST_EMAILS.workerSignIn, now - 20 * 60_000),
+      env.DB.prepare(
+        'INSERT INTO "otpSendThrottle" ("email", "count", "windowStart") VALUES (?1, 1, ?2)',
+      ).bind(TEST_EMAILS.workerNoMarker, now - 60_000),
+      env.DB.prepare(
+        'INSERT INTO "otpSendDaily" ("day", "count") VALUES (?1, 5)',
+      ).bind("2026-06-01"),
+      env.DB.prepare(
+        'INSERT INTO "otpSendDaily" ("day", "count") VALUES (?1, 2)',
+      ).bind("2026-06-10"),
+    ]);
+
+    await pruneExpiredAuthRows(env.DB, now);
+
+    const verifications = await env.DB.prepare(
+      'SELECT "id" FROM "verification" ORDER BY "id"',
+    ).all<{ id: string }>();
+    expect(verifications.results.map((r) => r.id)).toEqual(["v-active"]);
+
+    const throttles = await env.DB.prepare(
+      'SELECT "email" FROM "otpSendThrottle"',
+    ).all<{ email: string }>();
+    expect(throttles.results.map((r) => r.email)).toEqual([
+      TEST_EMAILS.workerNoMarker,
+    ]);
+
+    const daily = await env.DB.prepare('SELECT "day" FROM "otpSendDaily"').all<{
+      day: string;
+    }>();
+    expect(daily.results.map((r) => r.day)).toEqual(["2026-06-10"]);
   });
 });
